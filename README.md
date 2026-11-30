@@ -15,7 +15,9 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 - **Resumen del negocio:** valor del stock a precio de venta, unidades en depósito, productos para reponer y lo vendido en el día.
 - **Gráfico de ventas** de los últimos 14 días.
 - **Stock por producto** con un indicador de nivel: la barra muestra cuánto queda y la marca dorada, el mínimo. Si un producto baja del mínimo, se marca en rojo y aparece en "Para reponer".
-- **Registrar ventas y cargar mercadería** desde ventanas rápidas, con validaciones: no deja vender más de lo que hay.
+- **Ventas con carrito:** varios productos por venta, cinco medios de pago (efectivo, transferencia, débito, crédito y Mercado Pago), pago dividido entre dos medios y cálculo del vuelto. Cada venta guarda el precio cobrado en ese momento.
+- **Sección de ventas** con el detalle de cada una y el total del día por medio de pago.
+- **Cargar mercadería** desde una ventana rápida, con validaciones: no deja vender más de lo que hay.
 - **Reponer en un clic:** desde la lista de faltantes se carga la mercadería con la cantidad sugerida.
 - **Historial de movimientos** con filtros por tipo (ventas, entradas, ajustes) y buscador.
 - **Alta de productos** con categoría, precio y stock mínimo.
@@ -44,7 +46,8 @@ Navegador (public/)  ──fetch──▶  Servidor Express (server.js)  ──S
 Algunas decisiones del diseño:
 
 - **El stock no se guarda, se calcula.** Cada venta, entrada o ajuste es un movimiento, y el stock de un producto es la suma de sus movimientos. Así hay un historial completo y nunca se "pisa" un número a mano. Las correcciones se hacen con un movimiento de tipo `ajuste`.
-- **Validaciones en el servidor,** no solo en la página: cantidades enteras y positivas, que el producto exista y que haya stock suficiente antes de vender.
+- **Validaciones en el servidor,** no solo en la página: cantidades enteras y positivas, que el producto exista, que haya stock suficiente y que los pagos sumen el total.
+- **Cada venta es una transacción:** los productos, el stock y los pagos se guardan todos juntos o no se guarda nada, y los productos se bloquean mientras se registra la venta para que dos ventas simultáneas no vendan el mismo stock.
 - **Consultas parametrizadas** (`$1`, `$2`) en todas las consultas, para evitar inyección SQL.
 - **La página escapa todo el texto** que muestra, así un nombre de producto con código no se ejecuta.
 - **Hora de Argentina** en la base, para que "hoy" y el gráfico usen el día de acá aunque el servidor esté en otro país.
@@ -61,7 +64,7 @@ cd Stock-App
 npm install
 ```
 
-1. Creá una base de datos vacía (por ejemplo `stock`) y corré el archivo [`db/esquema.sql`](db/esquema.sql). Crea las tablas y carga datos de ejemplo.
+1. Creá una base de datos vacía (por ejemplo `stock`) y corré el archivo [`db/esquema.sql`](db/esquema.sql). Crea todas las tablas y carga datos de ejemplo. (Las bases que ya existían se actualizan con los archivos de [`db/migraciones`](db/migraciones).)
 2. Copiá `.env.example` como `.env` y completá tus datos.
 3. Prendé el servidor:
 
@@ -74,7 +77,7 @@ npm start
 ## Próximos pasos
 
 - Variantes de producto (talle y color) para comercios de ropa.
-- Control de caja: ingresos, egresos y saldo del día y del mes.
+- Control de caja: gastos con categorías propias, cierre del día y balance mensual.
 - División de ganancias entre socios.
 - Tienda online conectada al mismo stock.
 

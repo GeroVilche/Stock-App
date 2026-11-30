@@ -52,7 +52,8 @@ async function obtenerResumen(negocioId) {
      ),
      hoy AS (
        SELECT COALESCE(SUM(m.cantidad), 0) AS unidades,
-              COALESCE(SUM(m.cantidad * p.precio_venta), 0) AS pesos
+              COALESCE(SUM(m.cantidad * COALESCE(m.precio_unitario, p.precio_venta)), 0) AS pesos,
+              COUNT(DISTINCT COALESCE('v' || m.venta_id, 'm' || m.id)) AS tickets
        FROM movimientos m
        JOIN productos p ON p.id = m.producto_id
        WHERE p.negocio_id = $1 AND m.tipo = 'venta' AND m.fecha::date = CURRENT_DATE
@@ -62,7 +63,8 @@ async function obtenerResumen(negocioId) {
             COUNT(*)::int AS productos,
             (COUNT(*) FILTER (WHERE stock < stock_minimo))::int AS para_reponer,
             (SELECT unidades FROM hoy)::int AS vendido_hoy,
-            (SELECT pesos FROM hoy)::float AS ingresos_hoy
+            (SELECT pesos FROM hoy)::float AS ingresos_hoy,
+            (SELECT tickets FROM hoy)::int AS ventas_hoy
      FROM stock`,
     [negocioId]
   );
@@ -115,11 +117,111 @@ async function stockDe(productoId) {
   return resultado.rows[0].stock;
 }
 
-async function registrarVenta(productoId, cantidad) {
-  await pool.query(
-    `INSERT INTO movimientos (producto_id, tipo, cantidad, nota) VALUES ($1, 'venta', $2, 'Venta desde la página')`,
-    [productoId, cantidad]
+// ---------- Ventas ----------
+
+const MEDIOS_PAGO = ['efectivo', 'transferencia', 'debito', 'credito', 'mercadopago'];
+
+// Error "esperable" de una venta (sin stock, producto que no existe, pagos que no cierran).
+// Lleva el código HTTP para que el servidor sepa qué responder.
+class ErrorVenta extends Error {
+  constructor(estado, mensaje) {
+    super(mensaje);
+    this.estado = estado;
+  }
+}
+
+const redondear = (n) => Math.round(n * 100) / 100;
+
+// Registra una venta con varios productos y pagos. Todo pasa adentro de una transacción:
+// o se guarda todo junto, o no se guarda nada.
+async function registrarVentaCompleta(negocioId, items, pagos) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const ids = items.map((item) => item.productoId);
+
+    // FOR UPDATE "bloquea" estos productos hasta terminar: si dos personas venden
+    // el último Malbec al mismo tiempo, la segunda espera y ve el stock actualizado.
+    const productos = await cliente.query(
+      `SELECT id, nombre, precio_venta::float AS precio
+       FROM productos WHERE negocio_id = $1 AND id = ANY($2::int[]) FOR UPDATE`,
+      [negocioId, ids]
+    );
+    if (productos.rowCount !== ids.length) throw new ErrorVenta(404, 'Alguno de los productos ya no existe.');
+    const porId = new Map(productos.rows.map((p) => [p.id, p]));
+
+    const stocks = await cliente.query(
+      `SELECT producto_id, COALESCE(SUM(CASE WHEN tipo = 'venta' THEN -cantidad ELSE cantidad END), 0)::int AS stock
+       FROM movimientos WHERE producto_id = ANY($1::int[]) GROUP BY producto_id`,
+      [ids]
+    );
+    const stockPorId = new Map(stocks.rows.map((s) => [s.producto_id, s.stock]));
+
+    let total = 0;
+    for (const item of items) {
+      const producto = porId.get(item.productoId);
+      const disponible = stockPorId.get(item.productoId) || 0;
+      if (item.cantidad > disponible) {
+        throw new ErrorVenta(409, `No hay stock suficiente de ${producto.nombre}: hay ${disponible}.`);
+      }
+      item.precio = producto.precio;
+      item.nombre = producto.nombre;
+      total += item.cantidad * producto.precio;
+    }
+    total = redondear(total);
+
+    const totalPagos = redondear(pagos.reduce((suma, pago) => suma + pago.monto, 0));
+    if (Math.abs(totalPagos - total) > 0.009) {
+      throw new ErrorVenta(400, `Los pagos suman $${totalPagos} y la venta es de $${total}.`);
+    }
+
+    const venta = await cliente.query(
+      'INSERT INTO ventas (negocio_id, total) VALUES ($1, $2) RETURNING id',
+      [negocioId, total]
+    );
+    const ventaId = venta.rows[0].id;
+
+    for (const item of items) {
+      await cliente.query(
+        `INSERT INTO movimientos (producto_id, tipo, cantidad, nota, venta_id, precio_unitario)
+         VALUES ($1, 'venta', $2, $3, $4, $5)`,
+        [item.productoId, item.cantidad, `Venta #${ventaId}`, ventaId, item.precio]
+      );
+    }
+    for (const pago of pagos) {
+      await cliente.query(
+        'INSERT INTO venta_pagos (venta_id, medio, monto) VALUES ($1, $2, $3)',
+        [ventaId, pago.medio, pago.monto]
+      );
+    }
+
+    await cliente.query('COMMIT');
+    return { id: ventaId, total, items };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Últimas ventas con sus productos y pagos (json_agg arma la lista adentro de cada venta).
+async function obtenerVentas(negocioId, limite) {
+  const resultado = await pool.query(
+    `SELECT v.id, to_char(v.fecha, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha, v.total::float AS total,
+            (SELECT json_agg(json_build_object('nombre', p.nombre, 'cantidad', m.cantidad,
+                                               'precio', m.precio_unitario::float) ORDER BY m.id)
+             FROM movimientos m JOIN productos p ON p.id = m.producto_id
+             WHERE m.venta_id = v.id) AS items,
+            (SELECT json_agg(json_build_object('medio', vp.medio, 'monto', vp.monto::float) ORDER BY vp.id)
+             FROM venta_pagos vp WHERE vp.venta_id = v.id) AS pagos
+     FROM ventas v
+     WHERE v.negocio_id = $1
+     ORDER BY v.fecha DESC, v.id DESC
+     LIMIT $2`,
+    [negocioId, limite]
   );
+  return resultado.rows;
 }
 
 async function registrarEntrada(productoId, cantidad) {
@@ -171,48 +273,73 @@ async function crearNegocioDemo() {
       `INSERT INTO negocios (nombre, ciudad, es_demo) VALUES ('Vinoteca de prueba', 'Tandil', true) RETURNING id`
     );
     const negocioId = negocio.rows[0].id;
-
     const azar = azarConSemilla(2026);
-    const movimientos = []; // [productoId, tipo, cantidad, díasAtrás, horasAtrás, nota]
+    const elegir = (lista) => lista[Math.floor(azar() * lista.length)];
 
-    const stock = [];
+    // Productos y stock inicial (cargado hace 15 días).
+    const productos = [];
     for (const [nombre, categoria, costo, precio, minimo, inicial] of PRODUCTOS_DEMO) {
       const producto = await cliente.query(
         `INSERT INTO productos (negocio_id, nombre, categoria, precio_costo, precio_venta, stock_minimo)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [negocioId, nombre, categoria, costo, precio, minimo]
       );
-      const id = producto.rows[0].id;
-      stock.push({ id, cantidad: inicial });
-      movimientos.push([id, 'entrada', inicial, 15, 3, 'Stock inicial']);
+      productos.push({ id: producto.rows[0].id, precio, stock: inicial });
+      await cliente.query(
+        `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota)
+         VALUES ($1, 'entrada', $2, NOW() - interval '15 days', 'Stock inicial')`,
+        [producto.rows[0].id, inicial]
+      );
     }
 
-    // Ventas de los últimos 14 días (el día 0 es hoy).
+    // Ventas de los últimos 14 días (el día 0 es hoy), con 1 a 3 productos cada una.
+    const MEDIOS_DEMO = ['efectivo', 'efectivo', 'transferencia', 'transferencia', 'debito', 'credito', 'mercadopago'];
     for (let dias = 13; dias >= 0; dias -= 1) {
-      const ventasDelDia = 1 + Math.floor(azar() * 4);
+      const ventasDelDia = 1 + Math.floor(azar() * 3);
       for (let v = 0; v < ventasDelDia; v += 1) {
-        const producto = stock[Math.floor(azar() * stock.length)];
-        const cantidad = 1 + Math.floor(azar() * 2);
-        if (producto.cantidad - cantidad < 1) continue;
-        producto.cantidad -= cantidad;
-        const horasAtras = dias === 0 ? 1 + v : 2 + Math.floor(azar() * 8);
-        movimientos.push([producto.id, 'venta', cantidad, dias, horasAtras, 'Venta en el local']);
+        const items = [];
+        const cantidadItems = 1 + Math.floor(azar() * 3);
+        for (let i = 0; i < cantidadItems; i += 1) {
+          const producto = elegir(productos);
+          const cantidad = 1 + Math.floor(azar() * 2);
+          if (producto.stock - cantidad < 1 || items.some((it) => it.producto === producto)) continue;
+          producto.stock -= cantidad;
+          items.push({ producto, cantidad });
+        }
+        if (!items.length) continue;
+
+        const total = items.reduce((suma, it) => suma + it.cantidad * it.producto.precio, 0);
+        const horas = dias === 0 ? 1 + v : 2 + Math.floor(azar() * 8);
+        const venta = await cliente.query(
+          `INSERT INTO ventas (negocio_id, total, fecha)
+           VALUES ($1, $2, NOW() - make_interval(days => $3, hours => $4)) RETURNING id`,
+          [negocioId, total, dias, horas]
+        );
+        const ventaId = venta.rows[0].id;
+
+        for (const { producto, cantidad } of items) {
+          await cliente.query(
+            `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, venta_id, precio_unitario)
+             VALUES ($1, 'venta', $2, (SELECT fecha FROM ventas WHERE id = $4), $3, $4, $5)`,
+            [producto.id, cantidad, `Venta #${ventaId}`, ventaId, producto.precio]
+          );
+        }
+
+        // De vez en cuando, una venta pagada mitad en efectivo y mitad por transferencia.
+        const pagos = azar() < 0.15 && total > 10000
+          ? [['efectivo', Math.round(total / 2)], ['transferencia', total - Math.round(total / 2)]]
+          : [[elegir(MEDIOS_DEMO), total]];
+        for (const [medio, monto] of pagos) {
+          await cliente.query('INSERT INTO venta_pagos (venta_id, medio, monto) VALUES ($1, $2, $3)', [ventaId, medio, monto]);
+        }
       }
     }
 
-    movimientos.push([stock[0].id, 'entrada', 12, 4, 5, 'Llegó el pedido del proveedor']);
-    movimientos.push([stock[4].id, 'ajuste', -1, 2, 6, 'Botella rota']);
-
-    const valores = [];
-    const parametros = [];
-    movimientos.forEach(([productoId, tipo, cantidad, dias, horas, nota], i) => {
-      const n = i * 6;
-      valores.push(`($${n + 1}, $${n + 2}, $${n + 3}, NOW() - make_interval(days => $${n + 4}, hours => $${n + 5}), $${n + 6})`);
-      parametros.push(productoId, tipo, cantidad, dias, horas, nota);
-    });
     await cliente.query(
-      `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota) VALUES ${valores.join(', ')}`,
-      parametros
+      `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota) VALUES
+       ($1, 'entrada', 12, NOW() - interval '4 days 5 hours', 'Llegó el pedido del proveedor'),
+       ($2, 'ajuste', -1, NOW() - interval '2 days 6 hours', 'Botella rota')`,
+      [productos[0].id, productos[4].id]
     );
 
     await cliente.query('COMMIT');
@@ -236,6 +363,7 @@ async function borrarNegocioDemo(negocioId) {
         'DELETE FROM movimientos WHERE producto_id IN (SELECT id FROM productos WHERE negocio_id = $1)',
         [negocioId]
       );
+      await cliente.query('DELETE FROM ventas WHERE negocio_id = $1', [negocioId]); // los pagos se borran solos (CASCADE)
       await cliente.query('DELETE FROM productos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM negocios WHERE id = $1', [negocioId]);
     }
@@ -260,6 +388,7 @@ async function borrarDemosViejas(horas) {
 
 module.exports = {
   pool, obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarVenta, registrarEntrada, crearProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto,
+  MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

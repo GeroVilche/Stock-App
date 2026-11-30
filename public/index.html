@@ -27,6 +27,10 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
           Resumen
         </a>
+        <a href="#ventas" data-vista="ventas">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg>
+          Ventas
+        </a>
         <a href="#productos" data-vista="productos">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5h4v3.2c0 .9 2.5 2 2.5 4.6V20a1.5 1.5 0 0 1-1.5 1.5H9A1.5 1.5 0 0 1 7.5 20v-9.7c0-2.6 2.5-3.7 2.5-4.6V2.5Z"/><path d="M7.5 13.5h9"/></svg>
           Productos
@@ -92,7 +96,7 @@
             <span class="indicador-detalle">debajo del mínimo</span>
           </div>
           <div class="indicador">
-            <span class="indicador-nombre">Vendido hoy</span>
+            <span class="indicador-nombre">Ventas de hoy</span>
             <span class="indicador-valor" id="ind-hoy">—</span>
             <span class="indicador-detalle" id="ind-hoy-detalle"></span>
           </div>
@@ -141,6 +145,33 @@
               <ul class="lista" id="lista-movimientos"></ul>
             </section>
           </div>
+        </div>
+      </section>
+
+      <!-- VENTAS -->
+      <section class="vista" id="vista-ventas" hidden>
+        <div class="grilla-ventas">
+          <section class="panel panel-tabla">
+            <div class="panel-cabecera">
+              <h2>Últimas ventas</h2>
+              <span class="panel-nota" id="conteo-ventas"></span>
+            </div>
+            <div class="tabla-desplazable">
+              <table class="tabla">
+                <thead>
+                  <tr><th>Fecha</th><th>Detalle</th><th>Pago</th><th class="num">Total</th></tr>
+                </thead>
+                <tbody id="tabla-ventas"></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="panel">
+            <div class="panel-cabecera">
+              <h2>Hoy por medio de pago</h2>
+            </div>
+            <ul class="lista lista-medios" id="medios-hoy"></ul>
+            <p class="total-medios" id="total-medios-hoy"></p>
+          </section>
         </div>
       </section>
 
@@ -200,17 +231,49 @@
   </div>
 
   <!-- VENTANAS -->
-  <dialog class="dialogo" id="dialogo-venta" aria-labelledby="titulo-venta">
-    <form id="form-venta" data-limpiar="cantidad">
-      <h2 id="titulo-venta">Registrar venta</h2>
-      <label for="venta-producto">Producto</label>
-      <select id="venta-producto" required></select>
-      <label for="venta-cantidad">Cantidad</label>
-      <input type="number" id="venta-cantidad" min="1" value="1" required>
+  <dialog class="dialogo dialogo-ancho" id="dialogo-venta" aria-labelledby="titulo-venta">
+    <form id="form-venta">
+      <h2 id="titulo-venta">Nueva venta</h2>
+
+      <div class="agregar-item">
+        <div class="agregar-producto">
+          <label for="venta-producto">Producto</label>
+          <select id="venta-producto"></select>
+        </div>
+        <div class="agregar-cantidad">
+          <label for="venta-cantidad">Cantidad</label>
+          <input type="number" id="venta-cantidad" min="1" value="1">
+        </div>
+        <button type="button" class="btn btn-claro" id="btn-agregar-item">Agregar</button>
+      </div>
+
+      <div class="carrito">
+        <p class="carrito-vacio" id="carrito-vacio">Agregá los productos que se lleva el cliente.</p>
+        <ul class="carrito-lista" id="carrito-items"></ul>
+        <div class="carrito-total">
+          <span>Total</span>
+          <strong id="carrito-total">$ 0</strong>
+        </div>
+      </div>
+
+      <fieldset class="pagos">
+        <legend>Cómo paga</legend>
+        <div id="lista-pagos"></div>
+        <button type="button" class="btn-texto" id="btn-dividir">Dividir el pago entre dos medios</button>
+      </fieldset>
+
+      <div class="vuelto" id="bloque-vuelto">
+        <div>
+          <label for="paga-con">Paga con (opcional)</label>
+          <input type="number" id="paga-con" min="0" step="1" placeholder="Ej: 20000">
+        </div>
+        <p class="vuelto-texto" id="vuelto"></p>
+      </div>
+
       <p class="dialogo-error" role="alert"></p>
       <div class="dialogo-botones">
         <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>
-        <button type="submit" class="btn btn-vino">Registrar venta</button>
+        <button type="submit" class="btn btn-vino" id="btn-cobrar">Cobrar</button>
       </div>
     </form>
   </dialog>

@@ -29,6 +29,24 @@ CREATE TABLE movimientos (
   nota TEXT
 );
 
+-- Ventas con varios productos y medios de pago (módulo 1)
+CREATE TABLE ventas (
+  id SERIAL PRIMARY KEY,
+  negocio_id INT NOT NULL REFERENCES negocios(id),
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  total NUMERIC(12,2) NOT NULL CHECK (total >= 0)
+);
+
+CREATE TABLE venta_pagos (
+  id SERIAL PRIMARY KEY,
+  venta_id INT NOT NULL REFERENCES ventas(id) ON DELETE CASCADE,
+  medio VARCHAR(20) NOT NULL CHECK (medio IN ('efectivo', 'transferencia', 'debito', 'credito', 'mercadopago')),
+  monto NUMERIC(12,2) NOT NULL CHECK (monto > 0)
+);
+
+ALTER TABLE movimientos ADD COLUMN venta_id INT REFERENCES ventas(id);
+ALTER TABLE movimientos ADD COLUMN precio_unitario NUMERIC(12,2);
+
 -- Datos de ejemplo
 INSERT INTO negocios (nombre, ciudad) VALUES ('Vinoteca de prueba', 'Tandil');
 

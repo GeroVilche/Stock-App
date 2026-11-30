@@ -4,7 +4,8 @@ const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const {
   obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarVenta, registrarEntrada, crearProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto,
+  MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -192,23 +193,54 @@ app.get('/movimientos', ruta('No se pudieron obtener los movimientos', async (re
   res.json(await obtenerMovimientos(req.negocioId, entreLimites(req.query.limite, 1, 200, 15)));
 }));
 
-app.post('/ventas', ruta('No se pudo registrar la venta', async (req, res) => {
-  const productoId = Number(req.body.productoId);
-  const cantidad = Number(req.body.cantidad);
-  if (!datosValidos(productoId, cantidad)) {
-    return res.status(400).json({ error: 'Elegí un producto y una cantidad mayor a 0' });
+// Revisa y ordena lo que manda la página antes de tocar la base.
+// Devuelve { items, pagos } o un texto con el error.
+function leerVenta(cuerpo) {
+  const itemsRecibidos = Array.isArray(cuerpo.items) ? cuerpo.items : [];
+  const pagosRecibidos = Array.isArray(cuerpo.pagos) ? cuerpo.pagos : [];
+  if (itemsRecibidos.length < 1 || itemsRecibidos.length > 50) return { error: 'Agregá al menos un producto a la venta.' };
+  if (pagosRecibidos.length < 1 || pagosRecibidos.length > 5) return { error: 'Indicá cómo paga el cliente.' };
+
+  // Si el mismo producto viene dos veces, se suman las cantidades.
+  const porProducto = new Map();
+  for (const item of itemsRecibidos) {
+    const productoId = Number(item.productoId);
+    const cantidad = Number(item.cantidad);
+    if (!datosValidos(productoId, cantidad) || cantidad > 10000) {
+      return { error: 'Cada producto necesita una cantidad entera mayor a 0.' };
+    }
+    porProducto.set(productoId, (porProducto.get(productoId) || 0) + cantidad);
   }
-  const producto = await buscarProducto(req.negocioId, productoId);
-  if (!producto) {
-    return res.status(404).json({ error: `No existe un producto con id ${productoId}` });
+  const items = [...porProducto].map(([productoId, cantidad]) => ({ productoId, cantidad }));
+
+  const pagos = [];
+  for (const pago of pagosRecibidos) {
+    const monto = Math.round(Number(pago.monto) * 100) / 100;
+    if (!MEDIOS_PAGO.includes(pago.medio)) return { error: 'Hay un medio de pago que no existe.' };
+    if (!(monto > 0)) return { error: 'Cada pago tiene que ser mayor a $0.' };
+    pagos.push({ medio: pago.medio, monto });
   }
-  const disponible = await stockDe(productoId);
-  if (cantidad > disponible) {
-    return res.status(409).json({ error: `No hay stock suficiente de ${producto.nombre}: hay ${disponible}` });
-  }
-  await registrarVenta(productoId, cantidad);
-  res.status(201).json({ mensaje: `Venta registrada: ${cantidad} x ${producto.nombre}`, quedan: disponible - cantidad });
+  return { items, pagos };
+}
+
+const pesos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 2 });
+
+app.get('/ventas', ruta('No se pudieron obtener las ventas', async (req, res) => {
+  res.json(await obtenerVentas(req.negocioId, entreLimites(req.query.limite, 1, 200, 50)));
 }));
+
+app.post('/ventas', async (req, res) => {
+  const { items, pagos, error } = leerVenta(req.body || {});
+  if (error) return res.status(400).json({ error });
+  try {
+    const venta = await registrarVentaCompleta(req.negocioId, items, pagos);
+    res.status(201).json({ mensaje: `Venta #${venta.id} registrada por ${pesos.format(venta.total)}`, venta });
+  } catch (errorVenta) {
+    if (errorVenta instanceof ErrorVenta) return res.status(errorVenta.estado).json({ error: errorVenta.message });
+    console.error(errorVenta);
+    res.status(500).json({ error: 'No se pudo registrar la venta' });
+  }
+});
 
 app.post('/entradas', ruta('No se pudo registrar la entrada', async (req, res) => {
   const productoId = Number(req.body.productoId);

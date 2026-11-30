@@ -3,6 +3,7 @@
 const estado = {
   productos: [],
   movimientos: [],
+  ventas: [],
   resumen: null,
   ventasDias: [],
   categoria: 'Todas',
@@ -14,7 +15,8 @@ const $ = (selector) => document.querySelector(selector);
 const dinero = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
 const numero = new Intl.NumberFormat('es-AR');
 const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste' };
-const VISTAS = { resumen: 'Resumen', productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer' };
+const VISTAS = { resumen: 'Resumen', ventas: 'Ventas', productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer' };
+const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
 
 // Evita que un nombre con símbolos raros (ej: <script>) se interprete como código.
 function esc(texto) {
@@ -66,13 +68,14 @@ function avisar(texto, esError = false) {
 // ---------- Carga de datos ----------
 
 async function cargarTodo() {
-  const [productos, movimientos, resumen, ventasDias] = await Promise.all([
+  const [productos, movimientos, resumen, ventasDias, ventas] = await Promise.all([
     api('/stock'),
     api('/movimientos?limite=100'),
     api('/resumen'),
     api('/ventas-por-dia?dias=14'),
+    api('/ventas?limite=100'),
   ]);
-  Object.assign(estado, { productos, movimientos, resumen, ventasDias });
+  Object.assign(estado, { productos, movimientos, resumen, ventasDias, ventas });
   dibujar();
 }
 
@@ -83,6 +86,7 @@ function dibujar() {
   dibujarTablas();
   dibujarReponer();
   dibujarMovimientos();
+  dibujarVentas();
   dibujarFormularios();
 }
 
@@ -95,8 +99,10 @@ function dibujarIndicadores() {
   $('#ind-unidades-detalle').textContent = `en ${r.productos} ${r.productos === 1 ? 'producto' : 'productos'}`;
   $('#ind-reponer').textContent = r.para_reponer;
   $('#ind-reponer').classList.toggle('es-alerta', r.para_reponer > 0);
-  $('#ind-hoy').textContent = numero.format(r.vendido_hoy);
-  $('#ind-hoy-detalle').textContent = r.vendido_hoy ? `${dinero.format(r.ingresos_hoy)} en ventas` : 'todavía sin ventas';
+  $('#ind-hoy').textContent = dinero.format(r.ingresos_hoy);
+  $('#ind-hoy-detalle').textContent = r.ventas_hoy
+    ? `${r.ventas_hoy} ${r.ventas_hoy === 1 ? 'venta' : 'ventas'}, ${numero.format(r.vendido_hoy)} unidades`
+    : 'todavía sin ventas';
 
   const contador = $('#contador-reponer');
   contador.textContent = r.para_reponer;
@@ -231,6 +237,46 @@ function dibujarMovimientos() {
   }).join('') || '<tr><td colspan="5" class="vacio">No hay movimientos con ese filtro.</td></tr>';
 }
 
+function dibujarVentas() {
+  const visibles = estado.ventas.filter((v) => coincideBusqueda((v.items || []).map((i) => i.nombre).join(' ')));
+  $('#conteo-ventas').textContent = `${estado.ventas.length} ${estado.ventas.length === 1 ? 'venta' : 'ventas'}`;
+
+  $('#tabla-ventas').innerHTML = visibles.map((v) => {
+    const fecha = new Date(v.fecha);
+    const varios = (v.pagos || []).length > 1;
+    return `
+      <tr>
+        <td class="fecha-celda">${fecha.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}
+          <span class="sub">${fecha.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}, venta #${v.id}</span></td>
+        <td class="detalle-venta">${(v.items || []).map((i) => `${i.cantidad} × ${esc(i.nombre)}`).join('<br>')}</td>
+        <td>${(v.pagos || []).map((p) => `<span class="medio medio-${p.medio}">${MEDIOS[p.medio]}${varios ? ` ${dinero.format(p.monto)}` : ''}</span>`).join(' ')}</td>
+        <td class="num"><strong>${dinero.format(v.total)}</strong></td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="4" class="vacio">Todavía no hay ventas. Registrá la primera con el botón Registrar venta.</td></tr>';
+
+  // Totales de hoy separados por medio de pago (la base de la caja).
+  const hoy = new Date().toDateString();
+  const porMedio = {};
+  let totalHoy = 0;
+  let cantidadHoy = 0;
+  for (const v of estado.ventas) {
+    if (new Date(v.fecha).toDateString() !== hoy) continue;
+    cantidadHoy += 1;
+    for (const p of v.pagos || []) {
+      porMedio[p.medio] = (porMedio[p.medio] || 0) + p.monto;
+      totalHoy += p.monto;
+    }
+  }
+  $('#medios-hoy').innerHTML = Object.entries(MEDIOS).map(([clave, nombre]) => `
+    <li class="item">
+      <span class="item-texto"><span class="medio medio-${clave}">${nombre}</span></span>
+      <strong class="${porMedio[clave] ? '' : 'apagado'}">${dinero.format(porMedio[clave] || 0)}</strong>
+    </li>`).join('');
+  $('#total-medios-hoy').textContent = cantidadHoy
+    ? `Total de hoy: ${dinero.format(totalHoy)} en ${cantidadHoy} ${cantidadHoy === 1 ? 'venta' : 'ventas'}`
+    : 'Todavía no hubo ventas hoy.';
+}
+
 function dibujarFormularios() {
   for (const select of [$('#venta-producto'), $('#entrada-producto')]) {
     const elegido = select.value;
@@ -264,6 +310,7 @@ window.addEventListener('hashchange', mostrarVista);
 function abrirDialogo(id) {
   const dialogo = document.getElementById(id);
   dialogo.querySelector('.dialogo-error').textContent = '';
+  if (id === 'dialogo-venta') dibujarCarrito();
   dialogo.showModal();
 }
 
@@ -326,11 +373,6 @@ function conectarFormulario(idFormulario, ruta, armarDatos) {
   });
 }
 
-conectarFormulario('form-venta', '/ventas', () => ({
-  productoId: Number($('#venta-producto').value),
-  cantidad: Number($('#venta-cantidad').value),
-}));
-
 conectarFormulario('form-entrada', '/entradas', () => ({
   productoId: Number($('#entrada-producto').value),
   cantidad: Number($('#entrada-cantidad').value),
@@ -343,12 +385,195 @@ conectarFormulario('form-producto', '/productos', () => ({
   stockMinimo: Number($('#nuevo-minimo').value),
 }));
 
+// ---------- Carrito de venta ----------
+
+const venta = { items: [], pagos: [{ medio: 'efectivo', monto: 0 }], dividido: false };
+const productoPorId = (id) => estado.productos.find((p) => p.id === id);
+const centavos = (n) => Math.round(n * 100) / 100;
+const totalVenta = () => centavos(venta.items.reduce(
+  (suma, item) => suma + item.cantidad * (productoPorId(item.productoId)?.precio || 0), 0
+));
+const errorVenta = (texto) => { $('#form-venta .dialogo-error').textContent = texto; };
+
+function agregarItem() {
+  const producto = productoPorId(Number($('#venta-producto').value));
+  const cantidad = Number($('#venta-cantidad').value);
+  if (!producto) return;
+  if (!Number.isInteger(cantidad) || cantidad < 1) return errorVenta('La cantidad tiene que ser un número entero mayor a 0.');
+
+  const existente = venta.items.find((item) => item.productoId === producto.id);
+  const nuevaCantidad = (existente?.cantidad || 0) + cantidad;
+  if (nuevaCantidad > producto.stock) {
+    return errorVenta(`No hay stock suficiente de ${producto.nombre}: hay ${producto.stock}.`);
+  }
+  if (existente) existente.cantidad = nuevaCantidad;
+  else venta.items.push({ productoId: producto.id, cantidad });
+
+  errorVenta('');
+  $('#venta-cantidad').value = 1;
+  dibujarCarrito();
+}
+
+function dibujarCarrito() {
+  venta.items = venta.items.filter((item) => productoPorId(item.productoId));
+  const total = totalVenta();
+  $('#carrito-vacio').hidden = venta.items.length > 0;
+  $('#carrito-items').innerHTML = venta.items.map((item, i) => {
+    const p = productoPorId(item.productoId);
+    return `
+      <li class="carrito-item">
+        <div class="item-texto"><strong>${esc(p.nombre)}</strong><span class="sub">${dinero.format(p.precio)} c/u, hay ${p.stock}</span></div>
+        <input type="number" class="carrito-cantidad" min="1" max="${p.stock}" value="${item.cantidad}"
+               data-indice="${i}" aria-label="Cantidad de ${esc(p.nombre)}">
+        <span class="carrito-subtotal">${dinero.format(item.cantidad * p.precio)}</span>
+        <button type="button" class="btn-quitar" data-quitar="${i}" aria-label="Quitar ${esc(p.nombre)}">×</button>
+      </li>`;
+  }).join('');
+  $('#carrito-total').textContent = dinero.format(total);
+  $('#btn-cobrar').textContent = total ? `Cobrar ${dinero.format(total)}` : 'Cobrar';
+  dibujarPagos();
+}
+
+// Con un solo medio, el monto es siempre el total. Si se divide, el segundo es "lo que falta".
+function ajustarPagos() {
+  const total = totalVenta();
+  if (!venta.dividido) {
+    venta.pagos = [{ medio: venta.pagos[0].medio, monto: total }];
+  } else {
+    venta.pagos[0].monto = centavos(Math.min(Math.max(venta.pagos[0].monto || 0, 0), total));
+    venta.pagos[1].monto = centavos(total - venta.pagos[0].monto);
+  }
+}
+
+function dibujarPagos() {
+  ajustarPagos();
+  $('#lista-pagos').innerHTML = venta.pagos.map((pago, i) => `
+    <div class="pago">
+      <select data-pago-medio="${i}" aria-label="Medio de pago ${i + 1}">
+        ${Object.entries(MEDIOS).map(([valor, nombre]) => `<option value="${valor}"${valor === pago.medio ? ' selected' : ''}>${nombre}</option>`).join('')}
+      </select>
+      <input type="number" data-pago-monto="${i}" min="0" step="0.01" value="${pago.monto}"
+             aria-label="Monto del pago ${i + 1}"${venta.dividido && i === 0 ? '' : ' readonly'}>
+    </div>`).join('');
+  $('#btn-dividir').textContent = venta.dividido ? 'Pagar con un solo medio' : 'Dividir el pago entre dos medios';
+  dibujarVuelto();
+}
+
+function dibujarVuelto() {
+  const enEfectivo = venta.pagos.filter((p) => p.medio === 'efectivo').reduce((suma, p) => suma + p.monto, 0);
+  $('#bloque-vuelto').hidden = enEfectivo <= 0;
+  const pagaCon = Number($('#paga-con').value);
+  const texto = $('#vuelto');
+  if (!pagaCon || enEfectivo <= 0) texto.textContent = '';
+  else if (pagaCon < enEfectivo) texto.textContent = `Faltan ${dinero.format(enEfectivo - pagaCon)} en efectivo.`;
+  else texto.textContent = `Vuelto: ${dinero.format(pagaCon - enEfectivo)}`;
+}
+
+function vaciarVenta() {
+  venta.items = [];
+  venta.pagos = [{ medio: 'efectivo', monto: 0 }];
+  venta.dividido = false;
+  $('#paga-con').value = '';
+}
+
+$('#btn-agregar-item').addEventListener('click', agregarItem);
+$('#venta-cantidad').addEventListener('keydown', (evento) => {
+  if (evento.key === 'Enter') {
+    evento.preventDefault();
+    agregarItem();
+  }
+});
+
+$('#carrito-items').addEventListener('change', (evento) => {
+  const campo = evento.target.closest('.carrito-cantidad');
+  if (!campo) return;
+  const item = venta.items[Number(campo.dataset.indice)];
+  const producto = productoPorId(item.productoId);
+  const cantidad = Number(campo.value);
+  if (!Number.isInteger(cantidad) || cantidad < 1) errorVenta('La cantidad tiene que ser un número entero mayor a 0.');
+  else if (cantidad > producto.stock) errorVenta(`No hay stock suficiente de ${producto.nombre}: hay ${producto.stock}.`);
+  else {
+    item.cantidad = cantidad;
+    errorVenta('');
+  }
+  dibujarCarrito();
+});
+
+$('#carrito-items').addEventListener('click', (evento) => {
+  const boton = evento.target.closest('[data-quitar]');
+  if (!boton) return;
+  venta.items.splice(Number(boton.dataset.quitar), 1);
+  dibujarCarrito();
+});
+
+$('#btn-dividir').addEventListener('click', () => {
+  const total = totalVenta();
+  if (venta.dividido) {
+    venta.dividido = false;
+    venta.pagos = [venta.pagos[0]];
+  } else {
+    const otro = venta.pagos[0].medio === 'efectivo' ? 'transferencia' : 'efectivo';
+    venta.dividido = true;
+    venta.pagos = [{ medio: venta.pagos[0].medio, monto: centavos(total / 2) }, { medio: otro, monto: 0 }];
+  }
+  dibujarPagos();
+});
+
+$('#lista-pagos').addEventListener('change', (evento) => {
+  const select = evento.target.closest('[data-pago-medio]');
+  if (!select) return;
+  venta.pagos[Number(select.dataset.pagoMedio)].medio = select.value;
+  dibujarVuelto();
+});
+
+// Mientras se escribe el primer monto, el segundo se completa solo (sin redibujar, para no perder el foco).
+$('#lista-pagos').addEventListener('input', (evento) => {
+  const campo = evento.target.closest('[data-pago-monto="0"]');
+  if (!campo || !venta.dividido) return;
+  venta.pagos[0].monto = Number(campo.value) || 0;
+  ajustarPagos();
+  $('[data-pago-monto="1"]').value = venta.pagos[1].monto;
+  dibujarVuelto();
+});
+$('#lista-pagos').addEventListener('focusout', (evento) => {
+  if (evento.target.closest('[data-pago-monto="0"]')) dibujarPagos();
+});
+
+$('#paga-con').addEventListener('input', dibujarVuelto);
+
+$('#form-venta').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  if (!venta.items.length) return errorVenta('Agregá al menos un producto a la venta.');
+  ajustarPagos();
+  if (venta.pagos.some((p) => p.monto <= 0)) {
+    return errorVenta('Si dividís el pago, los dos montos tienen que ser mayores a $0.');
+  }
+
+  const boton = $('#btn-cobrar');
+  boton.disabled = true;
+  try {
+    const datos = await api('/ventas', {
+      method: 'POST',
+      body: JSON.stringify({ items: venta.items, pagos: venta.pagos }),
+    });
+    $('#dialogo-venta').close();
+    vaciarVenta();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    errorVenta(error.message);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
 // ---------- Búsqueda ----------
 
 $('#buscador').addEventListener('input', (evento) => {
   estado.busqueda = evento.target.value.trim().toLowerCase();
   dibujarTablas();
   dibujarMovimientos();
+  dibujarVentas();
 });
 
 // Atajo: la tecla "/" va directo al buscador.
