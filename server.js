@@ -6,6 +6,8 @@ const {
   obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
   buscarProducto, stockDe, registrarEntrada, crearProducto,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
+  obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
+  obtenerCajaHoy, cerrarCaja, obtenerBalance,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -262,6 +264,8 @@ app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => 
   const categoria = String(req.body.categoria || '').trim() || null;
   const precioVenta = Number(req.body.precioVenta);
   const stockMinimo = Number(req.body.stockMinimo);
+  const costoRecibido = req.body.precioCosto;
+  const precioCosto = costoRecibido === undefined || costoRecibido === null || costoRecibido === '' ? null : Number(costoRecibido);
   if (nombre.length < 2 || nombre.length > 120) {
     return res.status(400).json({ error: 'El nombre tiene que tener entre 2 y 120 caracteres' });
   }
@@ -274,8 +278,102 @@ app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => 
   if (!Number.isInteger(stockMinimo) || stockMinimo < 0) {
     return res.status(400).json({ error: 'El mínimo tiene que ser un número entero de 0 o más' });
   }
-  const id = await crearProducto(req.negocioId, nombre, categoria, precioVenta, stockMinimo);
+  if (precioCosto !== null && !(precioCosto >= 0)) {
+    return res.status(400).json({ error: 'El precio de costo tiene que ser un número de 0 o más' });
+  }
+  const id = await crearProducto(req.negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto);
   res.status(201).json({ mensaje: `Producto creado: ${nombre}`, id });
+}));
+
+// ---------- Caja ----------
+
+const ZONA = process.env.ZONA_HORARIA || 'America/Argentina/Buenos_Aires';
+const MES_VALIDO = /^\d{4}-(0[1-9]|1[0-2])$/;
+const FECHA_VALIDA = /^\d{4}-\d{2}-\d{2}$/;
+
+// El mes actual en Argentina, con formato "2026-11".
+function mesActual() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'numeric', month: '2-digit' }).format(new Date());
+}
+
+function mesAnterior(mes) {
+  const [anio, numero] = mes.split('-').map(Number);
+  const fecha = new Date(Date.UTC(anio, numero - 2, 1));
+  return `${fecha.getUTCFullYear()}-${String(fecha.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+const leerMes = (valor) => (MES_VALIDO.test(valor || '') ? valor : mesActual());
+
+app.get('/caja/hoy', ruta('No se pudo obtener la caja de hoy', async (req, res) => {
+  res.json(await obtenerCajaHoy(req.negocioId));
+}));
+
+app.post('/caja/cierre', ruta('No se pudo cerrar la caja', async (req, res) => {
+  const efectivoInicial = Number(req.body.efectivoInicial);
+  const efectivoContado = Number(req.body.efectivoContado);
+  const nota = String(req.body.nota || '').trim().slice(0, 300) || null;
+  if (!(efectivoInicial >= 0) || !(efectivoContado >= 0)) {
+    return res.status(400).json({ error: 'Los montos de efectivo tienen que ser números de 0 o más.' });
+  }
+  const { esperado, diferencia } = await cerrarCaja(req.negocioId, efectivoInicial, efectivoContado, nota);
+  let mensaje = 'Caja cerrada: el efectivo coincide.';
+  if (diferencia > 0) mensaje = `Caja cerrada: sobran ${pesos.format(diferencia)}.`;
+  if (diferencia < 0) mensaje = `Caja cerrada: faltan ${pesos.format(-diferencia)}.`;
+  res.status(201).json({ mensaje, esperado, diferencia });
+}));
+
+app.get('/categorias-gasto', ruta('No se pudieron obtener las categorías', async (req, res) => {
+  res.json(await obtenerCategoriasGasto(req.negocioId));
+}));
+
+app.post('/categorias-gasto', ruta('No se pudo crear la categoría', async (req, res) => {
+  const nombre = String(req.body.nombre || '').trim();
+  if (nombre.length < 2 || nombre.length > 60) {
+    return res.status(400).json({ error: 'El nombre de la categoría tiene que tener entre 2 y 60 caracteres.' });
+  }
+  res.status(201).json(await crearCategoriaGasto(req.negocioId, nombre));
+}));
+
+app.get('/gastos', ruta('No se pudieron obtener los gastos', async (req, res) => {
+  res.json(await obtenerGastos(req.negocioId, leerMes(req.query.mes)));
+}));
+
+app.post('/gastos', async (req, res) => {
+  const categoriaId = Number(req.body.categoriaId);
+  const descripcion = String(req.body.descripcion || '').trim().slice(0, 120) || null;
+  const medio = req.body.medio;
+  const monto = Math.round(Number(req.body.monto) * 100) / 100;
+  const fecha = FECHA_VALIDA.test(req.body.fecha || '') ? req.body.fecha : null;
+  if (!Number.isInteger(categoriaId)) return res.status(400).json({ error: 'Elegí una categoría.' });
+  if (!MEDIOS_PAGO.includes(medio)) return res.status(400).json({ error: 'Elegí con qué se pagó.' });
+  if (!(monto > 0)) return res.status(400).json({ error: 'El monto tiene que ser mayor a $0.' });
+  try {
+    await registrarGasto(req.negocioId, { categoriaId, descripcion, medio, monto, fecha });
+    res.status(201).json({ mensaje: `Gasto registrado: ${pesos.format(monto)}` });
+  } catch (error) {
+    if (error instanceof ErrorVenta) return res.status(error.estado).json({ error: error.message });
+    console.error(error);
+    res.status(500).json({ error: 'No se pudo registrar el gasto' });
+  }
+});
+
+app.delete('/gastos/:id', ruta('No se pudo borrar el gasto', async (req, res) => {
+  const borrado = await borrarGasto(req.negocioId, Number(req.params.id));
+  if (!borrado) return res.status(404).json({ error: 'Ese gasto no existe.' });
+  res.json({ mensaje: 'Gasto borrado.' });
+}));
+
+app.get('/balance', ruta('No se pudo obtener el balance', async (req, res) => {
+  const mes = leerMes(req.query.mes);
+  const [balance, anterior] = await Promise.all([
+    obtenerBalance(req.negocioId, mes),
+    obtenerBalance(req.negocioId, mesAnterior(mes)),
+  ]);
+  res.json({
+    mes,
+    ...balance,
+    anterior: { mes: mesAnterior(mes), ingresos: anterior.ingresos, gastos: anterior.gastos },
+  });
 }));
 
 // Cada media hora se borran las demos de más de 3 horas (por si alguien cerró sin tocar Salir).

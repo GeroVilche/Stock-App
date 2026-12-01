@@ -231,13 +231,181 @@ async function registrarEntrada(productoId, cantidad) {
   );
 }
 
-async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo) {
+async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null) {
   const resultado = await pool.query(
-    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo)
-     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-    [negocioId, nombre, categoria, precioVenta, stockMinimo]
+    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto]
   );
   return resultado.rows[0].id;
+}
+
+// ---------- Caja ----------
+
+const CATEGORIAS_INICIALES = [
+  'Mercadería', 'Alquiler', 'Servicios (luz, agua, internet)', 'Sueldos',
+  'Contador', 'Impuestos', 'Insumos (bolsas, limpieza)', 'Otros',
+];
+
+// La primera vez que un negocio entra a la caja, se le cargan categorías de ejemplo.
+async function obtenerCategoriasGasto(negocioId) {
+  const consulta = 'SELECT id, nombre FROM categorias_gasto WHERE negocio_id = $1 ORDER BY nombre';
+  let resultado = await pool.query(consulta, [negocioId]);
+  if (resultado.rowCount === 0) {
+    await pool.query(
+      `INSERT INTO categorias_gasto (negocio_id, nombre)
+       SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`,
+      [negocioId, CATEGORIAS_INICIALES]
+    );
+    resultado = await pool.query(consulta, [negocioId]);
+  }
+  return resultado.rows;
+}
+
+// Si la categoría ya existe con ese nombre, devuelve la que estaba.
+async function crearCategoriaGasto(negocioId, nombre) {
+  const resultado = await pool.query(
+    `INSERT INTO categorias_gasto (negocio_id, nombre) VALUES ($1, $2)
+     ON CONFLICT (negocio_id, nombre) DO UPDATE SET nombre = EXCLUDED.nombre
+     RETURNING id, nombre`,
+    [negocioId, nombre]
+  );
+  return resultado.rows[0];
+}
+
+// Si el gasto es de hoy, se guarda con la hora actual; si es de otro día, al mediodía de ese día.
+async function registrarGasto(negocioId, { categoriaId, descripcion, medio, monto, fecha }) {
+  const categoria = await pool.query(
+    'SELECT 1 FROM categorias_gasto WHERE id = $1 AND negocio_id = $2',
+    [categoriaId, negocioId]
+  );
+  if (categoria.rowCount === 0) throw new ErrorVenta(404, 'Esa categoría no existe.');
+  const resultado = await pool.query(
+    `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, fecha)
+     VALUES ($1, $2, $3, $4, $5,
+             CASE WHEN $6::date IS NULL OR $6::date = CURRENT_DATE THEN NOW() ELSE $6::date + time '12:00' END)
+     RETURNING id`,
+    [negocioId, categoriaId, descripcion, medio, monto, fecha]
+  );
+  return resultado.rows[0].id;
+}
+
+async function obtenerGastos(negocioId, mes) {
+  const resultado = await pool.query(
+    `SELECT g.id, to_char(g.fecha, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha, COALESCE(c.nombre, 'Sin categoría') AS categoria,
+            g.descripcion, g.medio, g.monto::float AS monto
+     FROM gastos g
+     LEFT JOIN categorias_gasto c ON c.id = g.categoria_id
+     WHERE g.negocio_id = $1
+       AND g.fecha >= to_date($2, 'YYYY-MM')
+       AND g.fecha < to_date($2, 'YYYY-MM') + interval '1 month'
+     ORDER BY g.fecha DESC, g.id DESC`,
+    [negocioId, mes]
+  );
+  return resultado.rows;
+}
+
+async function borrarGasto(negocioId, gastoId) {
+  const resultado = await pool.query(
+    'DELETE FROM gastos WHERE id = $1 AND negocio_id = $2 RETURNING id',
+    [gastoId, negocioId]
+  );
+  return resultado.rowCount === 1;
+}
+
+// Todo lo que necesita la caja de hoy: ventas y gastos por medio de pago, el cierre (si ya se hizo)
+// y con cuánto efectivo se cerró la última vez (para sugerirlo como apertura).
+async function obtenerCajaHoy(negocioId) {
+  const resultado = await pool.query(
+    `SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD') AS fecha,
+            COALESCE((SELECT efectivo_contado FROM cierres_caja
+                      WHERE negocio_id = $1 AND fecha < CURRENT_DATE
+                      ORDER BY fecha DESC LIMIT 1), 0)::float AS efectivo_inicial_sugerido,
+            COALESCE((SELECT json_object_agg(medio, monto) FROM (
+                        SELECT vp.medio, SUM(vp.monto)::float AS monto
+                        FROM venta_pagos vp JOIN ventas v ON v.id = vp.venta_id
+                        WHERE v.negocio_id = $1 AND v.fecha::date = CURRENT_DATE
+                        GROUP BY vp.medio) x), '{}') AS ventas_por_medio,
+            COALESCE((SELECT json_object_agg(medio, monto) FROM (
+                        SELECT medio, SUM(monto)::float AS monto
+                        FROM gastos WHERE negocio_id = $1 AND fecha::date = CURRENT_DATE
+                        GROUP BY medio) x), '{}') AS gastos_por_medio,
+            (SELECT row_to_json(c) FROM (
+               SELECT efectivo_inicial::float, efectivo_esperado::float, efectivo_contado::float,
+                      diferencia::float, nota, to_char(creado, 'HH24:MI') AS hora
+               FROM cierres_caja WHERE negocio_id = $1 AND fecha = CURRENT_DATE) c) AS cierre`,
+    [negocioId]
+  );
+  const caja = resultado.rows[0];
+  const inicial = caja.cierre ? caja.cierre.efectivo_inicial : caja.efectivo_inicial_sugerido;
+  caja.efectivo_inicial = inicial;
+  caja.ingresos_efectivo = caja.ventas_por_medio.efectivo || 0;
+  caja.egresos_efectivo = caja.gastos_por_medio.efectivo || 0;
+  caja.efectivo_esperado = redondear(inicial + caja.ingresos_efectivo - caja.egresos_efectivo);
+  return caja;
+}
+
+// El esperado se vuelve a calcular acá con los datos de la base: no se confía en lo que manda la página.
+// Si ya se había cerrado hoy, el cierre nuevo reemplaza al anterior.
+async function cerrarCaja(negocioId, efectivoInicial, efectivoContado, nota) {
+  const caja = await obtenerCajaHoy(negocioId);
+  const esperado = redondear(efectivoInicial + caja.ingresos_efectivo - caja.egresos_efectivo);
+  const diferencia = redondear(efectivoContado - esperado);
+  await pool.query(
+    `INSERT INTO cierres_caja (negocio_id, fecha, efectivo_inicial, efectivo_esperado, efectivo_contado, diferencia, nota)
+     VALUES ($1, CURRENT_DATE, $2, $3, $4, $5, $6)
+     ON CONFLICT (negocio_id, fecha) DO UPDATE SET
+       efectivo_inicial = EXCLUDED.efectivo_inicial, efectivo_esperado = EXCLUDED.efectivo_esperado,
+       efectivo_contado = EXCLUDED.efectivo_contado, diferencia = EXCLUDED.diferencia,
+       nota = EXCLUDED.nota, creado = NOW()`,
+    [negocioId, efectivoInicial, esperado, efectivoContado, diferencia, nota]
+  );
+  return { esperado, diferencia };
+}
+
+// Balance de un mes (del 1 al último día): lo que entró, lo que salió y lo que quedó.
+async function obtenerBalance(negocioId, mes) {
+  const resultado = await pool.query(
+    `WITH rango AS (
+       SELECT to_date($2, 'YYYY-MM')::timestamp AS desde,
+              (to_date($2, 'YYYY-MM') + interval '1 month')::timestamp AS hasta
+     ),
+     ventas_mes AS (
+       SELECT v.* FROM ventas v, rango r
+       WHERE v.negocio_id = $1 AND v.fecha >= r.desde AND v.fecha < r.hasta
+     ),
+     gastos_mes AS (
+       SELECT g.*, COALESCE(c.nombre, 'Sin categoría') AS categoria
+       FROM gastos g
+       LEFT JOIN categorias_gasto c ON c.id = g.categoria_id
+       CROSS JOIN rango r
+       WHERE g.negocio_id = $1 AND g.fecha >= r.desde AND g.fecha < r.hasta
+     ),
+     items_mes AS (
+       SELECT m.cantidad, m.precio_unitario, p.precio_costo
+       FROM movimientos m JOIN productos p ON p.id = m.producto_id
+       WHERE m.venta_id IN (SELECT id FROM ventas_mes)
+     )
+     SELECT
+       (SELECT COALESCE(SUM(total), 0)::float FROM ventas_mes) AS ingresos,
+       (SELECT COUNT(*)::int FROM ventas_mes) AS cantidad_ventas,
+       (SELECT COALESCE(json_object_agg(medio, monto), '{}') FROM (
+          SELECT vp.medio, SUM(vp.monto)::float AS monto
+          FROM venta_pagos vp JOIN ventas_mes v ON v.id = vp.venta_id GROUP BY vp.medio) x) AS ingresos_por_medio,
+       (SELECT COALESCE(SUM(monto), 0)::float FROM gastos_mes) AS gastos,
+       (SELECT COALESCE(json_agg(x ORDER BY x.monto DESC), '[]') FROM (
+          SELECT categoria, SUM(monto)::float AS monto FROM gastos_mes GROUP BY categoria) x) AS gastos_por_categoria,
+       (SELECT COALESCE(SUM(cantidad * precio_unitario), 0)::float FROM items_mes WHERE precio_costo IS NOT NULL) AS ventas_con_costo,
+       (SELECT COALESCE(SUM(cantidad * precio_costo), 0)::float FROM items_mes WHERE precio_costo IS NOT NULL) AS costo_vendido,
+       (SELECT COUNT(*)::int FROM items_mes WHERE precio_costo IS NULL) AS items_sin_costo,
+       (SELECT COALESCE(json_agg(x ORDER BY x.dia), '[]') FROM (
+          SELECT to_char(d, 'YYYY-MM-DD') AS dia,
+                 COALESCE((SELECT SUM(total) FROM ventas_mes v WHERE v.fecha::date = d::date), 0)::float AS ingresos,
+                 COALESCE((SELECT SUM(monto) FROM gastos_mes g WHERE g.fecha::date = d::date), 0)::float AS gastos
+          FROM rango r, generate_series(r.desde, r.hasta - interval '1 day', interval '1 day') AS d) x) AS por_dia`,
+    [negocioId, mes]
+  );
+  return resultado.rows[0];
 }
 
 // ---------- Demo pública ----------
@@ -342,6 +510,40 @@ async function crearNegocioDemo() {
       [productos[0].id, productos[4].id]
     );
 
+    // Caja: categorías, gastos del mes y el cierre de ayer.
+    const categorias = await cliente.query(
+      `INSERT INTO categorias_gasto (negocio_id, nombre) SELECT $1, unnest($2::text[]) RETURNING id, nombre`,
+      [negocioId, CATEGORIAS_INICIALES]
+    );
+    const categoria = (nombre) => categorias.rows.find((c) => c.nombre === nombre).id;
+    const GASTOS_DEMO = [
+      // [categoría, descripción, medio, monto, cuándo]
+      ['Alquiler', 'Alquiler del local', 'transferencia', 350000, "date_trunc('month', NOW()) + interval '10 hours'"],
+      ['Contador', 'Honorarios del mes', 'transferencia', 45000, "date_trunc('month', NOW()) + interval '2 days 11 hours'"],
+      ['Mercadería', 'Pedido a la distribuidora (12 Malbec)', 'transferencia', 54000, "NOW() - interval '4 days 5 hours'"],
+      ['Servicios (luz, agua, internet)', 'Luz', 'debito', 38000, "NOW() - interval '6 days 3 hours'"],
+      ['Insumos (bolsas, limpieza)', 'Bolsas y papel de regalo', 'efectivo', 12000, "NOW() - interval '3 days 2 hours'"],
+      ['Insumos (bolsas, limpieza)', 'Artículos de limpieza', 'efectivo', 6500, "NOW() - interval '1 day 4 hours'"],
+    ];
+    for (const [nombreCategoria, descripcion, medio, monto, cuando] of GASTOS_DEMO) {
+      // LEAST evita que un gasto quede en el futuro (por ejemplo, si hoy es día 1 del mes).
+      await cliente.query(
+        `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, fecha)
+         VALUES ($1, $2, $3, $4, $5, LEAST(${cuando}, NOW() - interval '30 minutes'))`,
+        [negocioId, categoria(nombreCategoria), descripcion, medio, monto]
+      );
+    }
+    await cliente.query(
+      `INSERT INTO cierres_caja (negocio_id, fecha, efectivo_inicial, efectivo_esperado, efectivo_contado, diferencia, nota)
+       SELECT $1, CURRENT_DATE - 1, 20000, esperado, esperado, 0, 'Cierre de ejemplo'
+       FROM (SELECT 20000
+               + COALESCE((SELECT SUM(vp.monto) FROM venta_pagos vp JOIN ventas v ON v.id = vp.venta_id
+                           WHERE v.negocio_id = $1 AND vp.medio = 'efectivo' AND v.fecha::date = CURRENT_DATE - 1), 0)
+               - COALESCE((SELECT SUM(monto) FROM gastos
+                           WHERE negocio_id = $1 AND medio = 'efectivo' AND fecha::date = CURRENT_DATE - 1), 0) AS esperado) x`,
+      [negocioId]
+    );
+
     await cliente.query('COMMIT');
     return negocioId;
   } catch (error) {
@@ -364,6 +566,9 @@ async function borrarNegocioDemo(negocioId) {
         [negocioId]
       );
       await cliente.query('DELETE FROM ventas WHERE negocio_id = $1', [negocioId]); // los pagos se borran solos (CASCADE)
+      await cliente.query('DELETE FROM gastos WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM categorias_gasto WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM cierres_caja WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM productos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM negocios WHERE id = $1', [negocioId]);
     }
@@ -390,5 +595,7 @@ module.exports = {
   pool, obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
   buscarProducto, stockDe, registrarEntrada, crearProducto,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
+  obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
+  obtenerCajaHoy, cerrarCaja, obtenerBalance,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

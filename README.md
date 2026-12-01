@@ -20,13 +20,17 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 - **Cargar mercadería** desde una ventana rápida, con validaciones: no deja vender más de lo que hay.
 - **Reponer en un clic:** desde la lista de faltantes se carga la mercadería con la cantidad sugerida.
 - **Historial de movimientos** con filtros por tipo (ventas, entradas, ajustes) y buscador.
-- **Alta de productos** con categoría, precio y stock mínimo.
+- **Caja del día:** muestra cuánto efectivo debería haber (lo que había al abrir, más las ventas en efectivo, menos los gastos en efectivo). Al cerrar, se carga lo contado (escribiendo el total o contando cuántos billetes hay de cada uno) y el sistema avisa si sobra o falta plata.
+- **Gastos con categorías propias:** el sistema trae categorías comunes (alquiler, servicios, sueldos...) y cada negocio puede crear las suyas.
+- **Balance mensual,** del 1 al último día del mes: cuánto entró, cuánto salió y cuánto quedó, comparado con el mes anterior, con gastos por categoría, ventas por medio de pago, gráfico día a día y el margen de lo vendido según el precio de costo.
+- **Alta de productos** con categoría, precio de venta, precio de costo (opcional) y stock mínimo.
 - **Login propio** con sesiones y límite de intentos.
 - **Demo pública aislada:** cada visitante recibe su propio negocio temporal, que se borra al salir o a las pocas horas, sin tocar los datos reales.
 
 | | |
 |---|---|
 | ![Pantalla de login](docs/login.png) | ![Registrar una venta](docs/venta.png) |
+| ![Caja del día](docs/caja.png) | ![Balance del mes](docs/balance.png) |
 | ![Historial de movimientos](docs/movimientos.png) | |
 
 ## Tecnologías
@@ -46,6 +50,7 @@ Navegador (public/)  ──fetch──▶  Servidor Express (server.js)  ──S
 Algunas decisiones del diseño:
 
 - **El stock no se guarda, se calcula.** Cada venta, entrada o ajuste es un movimiento, y el stock de un producto es la suma de sus movimientos. Así hay un historial completo y nunca se "pisa" un número a mano. Las correcciones se hacen con un movimiento de tipo `ajuste`.
+- **El cierre de caja se calcula en el servidor:** la página muestra la diferencia en vivo, pero el número que se guarda lo vuelve a calcular el servidor con los datos de la base.
 - **Validaciones en el servidor,** no solo en la página: cantidades enteras y positivas, que el producto exista, que haya stock suficiente y que los pagos sumen el total.
 - **Cada venta es una transacción:** los productos, el stock y los pagos se guardan todos juntos o no se guarda nada, y los productos se bloquean mientras se registra la venta para que dos ventas simultáneas no vendan el mismo stock.
 - **Consultas parametrizadas** (`$1`, `$2`) en todas las consultas, para evitar inyección SQL.
@@ -77,7 +82,8 @@ npm start
 ## Próximos pasos
 
 - Variantes de producto (talle y color) para comercios de ropa.
-- Control de caja: gastos con categorías propias, cierre del día y balance mensual.
+- Proveedores y compras programadas: días fijos de pedido, próximos pagos y aviso si no alcanza la plata.
+- Pedidos de clientes y envíos.
 - División de ganancias entre socios.
 - Tienda online conectada al mismo stock.
 

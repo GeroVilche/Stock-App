@@ -9,14 +9,26 @@ const estado = {
   categoria: 'Todas',
   filtroMovimientos: 'todos',
   busqueda: '',
+  caja: null,
+  gastos: [],
+  categoriasGasto: [],
+  balance: null,
+  mesBalance: '',
 };
 
 const $ = (selector) => document.querySelector(selector);
 const dinero = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
 const numero = new Intl.NumberFormat('es-AR');
 const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste' };
-const VISTAS = { resumen: 'Resumen', ventas: 'Ventas', productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer' };
+const VISTAS = {
+  resumen: 'Resumen', ventas: 'Ventas', caja: 'Caja', balance: 'Balance',
+  productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer',
+};
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
+
+// Fecha y mes de hoy en Argentina, en el formato que usan los campos de fecha (2026-11-30 y 2026-11).
+const hoyArgentina = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+const mesArgentina = () => hoyArgentina().slice(0, 7);
 
 // Evita que un nombre con símbolos raros (ej: <script>) se interprete como código.
 function esc(texto) {
@@ -68,15 +80,24 @@ function avisar(texto, esError = false) {
 // ---------- Carga de datos ----------
 
 async function cargarTodo() {
-  const [productos, movimientos, resumen, ventasDias, ventas] = await Promise.all([
+  const [productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto] = await Promise.all([
     api('/stock'),
     api('/movimientos?limite=100'),
     api('/resumen'),
     api('/ventas-por-dia?dias=14'),
     api('/ventas?limite=100'),
+    api('/caja/hoy'),
+    api(`/gastos?mes=${mesArgentina()}`),
+    api('/categorias-gasto'),
   ]);
-  Object.assign(estado, { productos, movimientos, resumen, ventasDias, ventas });
+  Object.assign(estado, { productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto });
   dibujar();
+  await cargarBalance();
+}
+
+async function cargarBalance() {
+  estado.balance = await api(`/balance?mes=${estado.mesBalance}`);
+  dibujarBalance();
 }
 
 function dibujar() {
@@ -87,6 +108,8 @@ function dibujar() {
   dibujarReponer();
   dibujarMovimientos();
   dibujarVentas();
+  dibujarCaja();
+  dibujarGastos();
   dibujarFormularios();
 }
 
@@ -277,6 +300,135 @@ function dibujarVentas() {
     : 'Todavía no hubo ventas hoy.';
 }
 
+// ---------- Caja ----------
+
+function dibujarCaja() {
+  const c = estado.caja;
+  $('#caja-inicial').textContent = dinero.format(c.efectivo_inicial);
+  $('#caja-ingresos').textContent = `+ ${dinero.format(c.ingresos_efectivo)}`;
+  $('#caja-egresos').textContent = `− ${dinero.format(c.egresos_efectivo)}`;
+  $('#caja-esperado').textContent = dinero.format(c.efectivo_esperado);
+
+  const resultado = $('#caja-resultado');
+  if (c.cierre) {
+    const d = c.cierre.diferencia;
+    $('#caja-estado').textContent = `Cerrada a las ${c.cierre.hora}`;
+    resultado.hidden = false;
+    resultado.className = `resultado-cierre ${d === 0 ? 'es-justo' : d > 0 ? 'es-sobra' : 'es-falta'}`;
+    resultado.textContent = d === 0
+      ? `Contaste ${dinero.format(c.cierre.efectivo_contado)}: coincide justo.`
+      : `Contaste ${dinero.format(c.cierre.efectivo_contado)}: ${d > 0 ? 'sobran' : 'faltan'} ${dinero.format(Math.abs(d))}.`;
+    $('#btn-cerrar-caja').textContent = 'Volver a cerrar';
+  } else {
+    $('#caja-estado').textContent = 'Abierta';
+    resultado.hidden = true;
+    $('#btn-cerrar-caja').textContent = 'Cerrar caja';
+  }
+
+  $('#caja-medios').innerHTML = Object.entries(MEDIOS).map(([medio, nombre]) => {
+    const entro = c.ventas_por_medio[medio] || 0;
+    const salio = c.gastos_por_medio[medio] || 0;
+    return `<tr${entro || salio ? '' : ' class="es-vacio"'}>
+      <td>${nombre}</td>
+      <td class="num">${entro ? dinero.format(entro) : '—'}</td>
+      <td class="num">${salio ? dinero.format(salio) : '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+function dibujarGastos() {
+  const lista = estado.gastos;
+  if (!lista.length) {
+    $('#tabla-gastos').innerHTML = '<tr><td colspan="6" class="vacio">Todavía no hay gastos este mes. Registrá el primero con el botón de arriba.</td></tr>';
+    return;
+  }
+  $('#tabla-gastos').innerHTML = lista.map((g) => `
+    <tr>
+      <td>${new Date(g.fecha).toLocaleDateString('es-AR', { day: 'numeric', month: 'short' })}</td>
+      <td>${esc(g.categoria)}</td>
+      <td class="texto-suave">${esc(g.descripcion || '—')}</td>
+      <td>${MEDIOS[g.medio]}</td>
+      <td class="num">${dinero.format(g.monto)}</td>
+      <td class="num"><button class="btn-texto btn-borrar" data-borrar-gasto="${g.id}" aria-label="Borrar gasto de ${dinero.format(g.monto)}">Borrar</button></td>
+    </tr>`).join('');
+}
+
+function dibujarCategoriasGasto(elegida) {
+  const select = $('#gasto-categoria');
+  const anterior = elegida ?? select.value;
+  select.innerHTML = estado.categoriasGasto.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('');
+  if (anterior) select.value = anterior;
+}
+
+// ---------- Balance ----------
+
+function variacion(actual, anterior) {
+  if (!anterior) return '';
+  const cambio = Math.round(((actual - anterior) / anterior) * 100);
+  if (cambio === 0) return 'igual que el mes anterior';
+  return `${cambio > 0 ? '+' : '−'}${Math.abs(cambio)}% que el mes anterior`;
+}
+
+function listaConBarras(filas) {
+  if (!filas.length) return '<li class="vacio">Sin movimientos este mes.</li>';
+  const maximo = Math.max(...filas.map((f) => f.monto), 1);
+  return filas.map((f) => `
+    <li>
+      <span class="barra-nombre">${esc(f.nombre)}</span>
+      <span class="barra-monto">${dinero.format(f.monto)}</span>
+      <span class="barra-fondo"><span class="barra-relleno" style="width:${(f.monto / maximo) * 100}%"></span></span>
+    </li>`).join('');
+}
+
+function dibujarBalance() {
+  const b = estado.balance;
+  if (!b) return;
+  const quedo = b.ingresos - b.gastos;
+
+  $('#bal-entro').textContent = dinero.format(b.ingresos);
+  $('#bal-entro-detalle').textContent = [
+    `${b.cantidad_ventas} ${b.cantidad_ventas === 1 ? 'venta' : 'ventas'}`,
+    variacion(b.ingresos, b.anterior.ingresos),
+  ].filter(Boolean).join(', ');
+  $('#bal-salio').textContent = dinero.format(b.gastos);
+  $('#bal-salio-detalle').textContent = variacion(b.gastos, b.anterior.gastos) || 'en gastos del negocio';
+  $('#bal-quedo').textContent = dinero.format(quedo);
+  $('#bal-quedo').classList.toggle('es-alerta', quedo < 0);
+
+  $('#bal-categorias').innerHTML = listaConBarras(b.gastos_por_categoria.map((g) => ({ nombre: g.categoria, monto: g.monto })));
+  $('#bal-medios').innerHTML = listaConBarras(
+    Object.entries(b.ingresos_por_medio)
+      .map(([medio, monto]) => ({ nombre: MEDIOS[medio] || medio, monto }))
+      .sort((x, y) => y.monto - x.monto)
+  );
+
+  const margen = b.ventas_con_costo - b.costo_vendido;
+  const porcentaje = b.ventas_con_costo ? Math.round((margen / b.ventas_con_costo) * 100) : 0;
+  $('#bal-margen').innerHTML = `
+    <div><dt>Vendiste</dt><dd>${dinero.format(b.ventas_con_costo)}</dd></div>
+    <div><dt>Te costó</dt><dd>− ${dinero.format(b.costo_vendido)}</dd></div>
+    <div class="cuenta-total"><dt>Ganaste${b.ventas_con_costo ? ` (${porcentaje}%)` : ''}</dt><dd>${dinero.format(margen)}</dd></div>`;
+  $('#bal-margen-nota').textContent = b.items_sin_costo
+    ? `No se cuentan ${b.items_sin_costo} ${b.items_sin_costo === 1 ? 'producto vendido' : 'productos vendidos'} sin precio de costo cargado.`
+    : 'Calculado con el precio de costo de cada producto.';
+
+  const maximo = Math.max(...b.por_dia.flatMap((d) => [d.ingresos, d.gastos]), 1);
+  const hoy = hoyArgentina();
+  $('#grafico-mes').innerHTML = b.por_dia.map((d) => {
+    const numeroDia = Number(d.dia.slice(8));
+    const fecha = new Date(`${d.dia}T12:00:00`).toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric' });
+    const titulo = `${fecha}: entró ${dinero.format(d.ingresos)}, salió ${dinero.format(d.gastos)}`;
+    return `
+      <div class="dia-mes${d.dia === hoy ? ' es-hoy' : ''}${d.dia > hoy ? ' es-futuro' : ''}" title="${titulo}">
+        <span class="dia-mes-columnas">
+          <span class="dia-mes-barra entro" style="height:${(d.ingresos / maximo) * 100}%"></span>
+          <span class="dia-mes-barra salio" style="height:${(d.gastos / maximo) * 100}%"></span>
+        </span>
+        <span class="dia-etiqueta">${numeroDia === 1 || numeroDia % 5 === 0 ? numeroDia : ''}</span>
+      </div>`;
+  }).join('');
+}
+
 function dibujarFormularios() {
   for (const select of [$('#venta-producto'), $('#entrada-producto')]) {
     const elegido = select.value;
@@ -311,6 +463,21 @@ function abrirDialogo(id) {
   const dialogo = document.getElementById(id);
   dialogo.querySelector('.dialogo-error').textContent = '';
   if (id === 'dialogo-venta') dibujarCarrito();
+  if (id === 'dialogo-gasto') {
+    dibujarCategoriasGasto();
+    $('#gasto-fecha').value = hoyArgentina();
+    $('#gasto-fecha').max = hoyArgentina();
+    $('#bloque-nueva-categoria').hidden = true;
+  }
+  if (id === 'dialogo-cierre') {
+    const c = estado.caja;
+    $('#cierre-inicial').value = c.efectivo_inicial;
+    $('#cierre-contado').value = c.cierre ? c.cierre.efectivo_contado : '';
+    $('#cierre-nota').value = c.cierre?.nota || '';
+    document.querySelectorAll('#lista-billetes input').forEach((campo) => { campo.value = ''; });
+    mostrarContador(false);
+    dibujarDiferencia();
+  }
   dialogo.showModal();
 }
 
@@ -336,6 +503,9 @@ document.addEventListener('click', (evento) => {
     dibujarPestanas();
     dibujarTablas();
   }
+
+  const borrarGasto = objetivo.closest('[data-borrar-gasto]');
+  if (borrarGasto) borrarUnGasto(Number(borrarGasto.dataset.borrarGasto), borrarGasto);
 
   const filtro = objetivo.closest('[data-filtro]');
   if (filtro) {
@@ -383,7 +553,189 @@ conectarFormulario('form-producto', '/productos', () => ({
   categoria: $('#nuevo-categoria').value,
   precioVenta: Number($('#nuevo-precio').value),
   stockMinimo: Number($('#nuevo-minimo').value),
+  precioCosto: $('#nuevo-costo').value === '' ? null : Number($('#nuevo-costo').value),
 }));
+
+// ---------- Gastos y cierre de caja ----------
+
+$('#gasto-medio').innerHTML = Object.entries(MEDIOS)
+  .map(([valor, nombre]) => `<option value="${valor}">${nombre}</option>`).join('');
+
+$('#btn-nueva-categoria').addEventListener('click', () => {
+  const bloque = $('#bloque-nueva-categoria');
+  bloque.hidden = !bloque.hidden;
+  if (!bloque.hidden) $('#nueva-categoria').focus();
+});
+
+async function guardarCategoria() {
+  const campo = $('#nueva-categoria');
+  const error = $('#form-gasto .dialogo-error');
+  try {
+    const categoria = await api('/categorias-gasto', { method: 'POST', body: JSON.stringify({ nombre: campo.value }) });
+    if (!estado.categoriasGasto.some((c) => c.id === categoria.id)) {
+      estado.categoriasGasto.push(categoria);
+      estado.categoriasGasto.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    }
+    dibujarCategoriasGasto(categoria.id);
+    campo.value = '';
+    $('#bloque-nueva-categoria').hidden = true;
+    error.textContent = '';
+  } catch (e) {
+    error.textContent = e.message;
+  }
+}
+
+$('#btn-guardar-categoria').addEventListener('click', guardarCategoria);
+// Enter dentro del campo de categoría crea la categoría (y no registra el gasto).
+$('#nueva-categoria').addEventListener('keydown', (evento) => {
+  if (evento.key === 'Enter') {
+    evento.preventDefault();
+    guardarCategoria();
+  }
+});
+
+$('#form-gasto').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const formulario = evento.target;
+  const boton = formulario.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const datos = await api('/gastos', {
+      method: 'POST',
+      body: JSON.stringify({
+        categoriaId: Number($('#gasto-categoria').value),
+        descripcion: $('#gasto-descripcion').value,
+        medio: $('#gasto-medio').value,
+        monto: Number($('#gasto-monto').value),
+        fecha: $('#gasto-fecha').value,
+      }),
+    });
+    formulario.closest('dialog').close();
+    $('#gasto-descripcion').value = '';
+    $('#gasto-monto').value = '';
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+async function borrarUnGasto(id, boton) {
+  // Primer clic: pide confirmación en el mismo botón. Segundo clic: borra.
+  if (boton.dataset.confirmar !== 'si') {
+    boton.dataset.confirmar = 'si';
+    boton.textContent = '¿Seguro?';
+    setTimeout(() => {
+      boton.dataset.confirmar = '';
+      boton.textContent = 'Borrar';
+    }, 3000);
+    return;
+  }
+  try {
+    const datos = await api(`/gastos/${id}`, { method: 'DELETE' });
+    avisar(datos.mensaje);
+    await cargarTodo();
+  } catch (error) {
+    avisar(error.message, true);
+  }
+}
+
+// Mientras se escribe lo contado, se muestra al instante si sobra o falta.
+function dibujarDiferencia() {
+  const c = estado.caja;
+  const inicial = Number($('#cierre-inicial').value) || 0;
+  const esperado = centavos(inicial + c.ingresos_efectivo - c.egresos_efectivo);
+  $('#cierre-esperado').textContent = `Debería haber ${dinero.format(esperado)}`;
+  const campo = $('#cierre-contado');
+  const texto = $('#cierre-diferencia');
+  if (campo.value === '') {
+    texto.textContent = '';
+    texto.className = 'cierre-diferencia';
+    return;
+  }
+  const diferencia = centavos(Number(campo.value) - esperado);
+  texto.className = `cierre-diferencia ${diferencia === 0 ? 'es-justo' : diferencia > 0 ? 'es-sobra' : 'es-falta'}`;
+  texto.textContent = diferencia === 0
+    ? 'Coincide justo.'
+    : `${diferencia > 0 ? 'Sobran' : 'Faltan'} ${dinero.format(Math.abs(diferencia))}.`;
+}
+
+// Contador de billetes: en vez de sumar a mano, se carga cuántos hay de cada uno.
+const BILLETES = [20000, 10000, 2000, 1000, 500, 200, 100];
+
+$('#lista-billetes').innerHTML = BILLETES.map((valor) => `
+  <div class="billete">
+    <label for="billete-${valor}">${dinero.format(valor)}</label>
+    <span class="billete-por">×</span>
+    <input type="number" id="billete-${valor}" data-billete="${valor}" min="0" step="1" inputmode="numeric" placeholder="0">
+    <span class="billete-subtotal" id="subtotal-${valor}"></span>
+  </div>`).join('') + `
+  <div class="billete billete-sueltos">
+    <label for="billete-sueltos">Monedas y sueltos ($)</label>
+    <input type="number" id="billete-sueltos" min="0" step="0.01" placeholder="0">
+  </div>`;
+
+function sumarBilletes() {
+  let total = 0;
+  for (const valor of BILLETES) {
+    const cantidad = Math.max(0, Math.floor(Number($(`#billete-${valor}`).value) || 0));
+    total += cantidad * valor;
+    $(`#subtotal-${valor}`).textContent = cantidad ? dinero.format(cantidad * valor) : '';
+  }
+  total += Math.max(0, Number($('#billete-sueltos').value) || 0);
+  $('#cierre-contado').value = centavos(total);
+  dibujarDiferencia();
+}
+
+function mostrarContador(abrir) {
+  $('#contador-billetes').hidden = !abrir;
+  $('#btn-contar-billetes').setAttribute('aria-expanded', abrir);
+  $('#btn-contar-billetes').textContent = abrir ? 'Escribir a mano' : 'Contar por billetes';
+  // Con el contador abierto, el total lo calcula el sistema y no se puede tocar.
+  $('#cierre-contado').readOnly = abrir;
+  if (abrir) {
+    sumarBilletes();
+    $(`#billete-${BILLETES[0]}`).focus();
+  }
+}
+
+$('#btn-contar-billetes').addEventListener('click', () => mostrarContador($('#contador-billetes').hidden));
+$('#lista-billetes').addEventListener('input', sumarBilletes);
+
+$('#cierre-inicial').addEventListener('input', dibujarDiferencia);
+$('#cierre-contado').addEventListener('input', dibujarDiferencia);
+
+$('#form-cierre').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const formulario = evento.target;
+  const boton = formulario.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const datos = await api('/caja/cierre', {
+      method: 'POST',
+      body: JSON.stringify({
+        efectivoInicial: Number($('#cierre-inicial').value),
+        efectivoContado: Number($('#cierre-contado').value),
+        nota: $('#cierre-nota').value,
+      }),
+    });
+    formulario.closest('dialog').close();
+    avisar(datos.mensaje, datos.diferencia < 0);
+    await cargarTodo();
+  } catch (error) {
+    formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+$('#mes-balance').addEventListener('change', (evento) => {
+  if (!evento.target.value) return;
+  estado.mesBalance = evento.target.value;
+  cargarBalance().catch((error) => avisar(error.message, true));
+});
 
 // ---------- Carrito de venta ----------
 
@@ -594,6 +946,9 @@ $('#btn-salir').addEventListener('click', async () => {
 
 async function iniciar() {
   mostrarVista();
+  estado.mesBalance = mesArgentina();
+  $('#mes-balance').value = estado.mesBalance;
+  $('#mes-balance').max = estado.mesBalance;
   const hoy = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#fecha-hoy').textContent = hoy.charAt(0).toUpperCase() + hoy.slice(1);
 

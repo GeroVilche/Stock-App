@@ -743,10 +743,153 @@ button, input, select { font: inherit; color: inherit; }
 .vuelto[hidden] { display: none; }
 .vuelto-texto { margin: 0 0 0.6rem; font-weight: 600; color: var(--botella); }
 
+/* ---------- Caja ---------- */
+
+.grilla-caja {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+  margin-bottom: 1.25rem;
+}
+.btn-ancho { width: 100%; margin-top: 1rem; }
+.texto-suave { color: var(--apagado); }
+.tabla tr.es-vacio td { color: var(--apagado); }
+.btn-borrar { color: var(--apagado); }
+.btn-borrar:hover, .btn-borrar[data-confirmar="si"] { color: var(--vino); }
+
+/* Cuenta tipo ticket: renglones con el monto a la derecha y una línea de total. */
+.cuenta { margin: 0; }
+.cuenta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.45rem 0;
+}
+.cuenta dt { color: var(--apagado); }
+.cuenta dd { margin: 0; font-variant-numeric: tabular-nums; }
+.cuenta .cuenta-total {
+  margin-top: 0.35rem;
+  padding-top: 0.7rem;
+  border-top: 1px dashed var(--apagado);
+}
+.cuenta .cuenta-total dt { color: var(--tinta); font-weight: 600; }
+.cuenta .cuenta-total dd { font-family: var(--fuente-titulos); font-size: 1.6rem; line-height: 1.1; }
+
+.resultado-cierre, .cierre-diferencia {
+  margin: 0.75rem 0 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.cierre-diferencia:empty { display: none; }
+.es-justo { background: var(--botella-suave); color: var(--botella); }
+.es-sobra { background: #f8efdc; color: #6b5220; }
+.es-falta { background: var(--vino-suave); color: var(--vino); }
+.cierre-esperado { margin: 0.4rem 0 0; color: var(--apagado); font-size: 0.85rem; }
+
+/* Ventana de gasto */
+.dialogo #btn-nueva-categoria { margin-top: 0.4rem; }
+.nueva-categoria { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; margin-top: 0.5rem; }
+.nueva-categoria[hidden] { display: none; }
+.nueva-categoria .btn { height: 42px; }
+
+/* Contador de billetes (ventana de cierre) */
+.contado-cabecera { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.dialogo input[readonly]#cierre-contado { background: #f6f1f2; font-weight: 600; }
+.contador-billetes {
+  margin-top: 0.6rem;
+  padding: 0.75rem 0.9rem 0.9rem;
+  border: 1px solid var(--linea);
+  border-radius: 10px;
+  background: #fbf7f7;
+}
+.contador-billetes[hidden] { display: none; }
+.contador-ayuda { margin: 0 0 0.5rem; color: var(--apagado); font-size: 0.82rem; }
+.billetes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 1.25rem; }
+.billete {
+  display: grid;
+  grid-template-columns: 4.6rem 0.8rem 4.2rem 1fr;
+  align-items: center;
+  gap: 0.35rem;
+}
+.dialogo .billete label { margin: 0; font-variant-numeric: tabular-nums; }
+.dialogo .billete input { height: 34px; padding: 0 0.5rem; text-align: right; }
+.billete-por { color: var(--apagado); text-align: center; }
+.billete-subtotal { color: var(--apagado); font-size: 0.8rem; text-align: right; font-variant-numeric: tabular-nums; }
+.billete-sueltos { grid-column: 1 / -1; grid-template-columns: 1fr 8rem; margin-top: 0.35rem; }
+
+/* ---------- Balance ---------- */
+
+.selector-mes {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+.selector-mes label { color: var(--apagado); font-size: 0.9rem; }
+.selector-mes input {
+  height: 38px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: var(--superficie);
+}
+.indicadores.indicadores-3 { grid-template-columns: repeat(3, 1fr); }
+
+.leyenda { display: flex; align-items: center; gap: 0.4rem; color: var(--apagado); font-size: 0.8rem; }
+.punto { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.punto-entro, .dia-mes-barra.entro { background: var(--botella); }
+.punto-salio, .dia-mes-barra.salio { background: var(--vino); }
+.punto-salio { margin-left: 0.5rem; }
+
+.grafico-mes {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0.25rem;
+  height: 170px;
+}
+.dia-mes {
+  display: grid;
+  grid-template-rows: 1fr 1.4rem;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--apagado);
+}
+.dia-mes-columnas {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1px;
+  border-bottom: 1px solid var(--linea);
+}
+.dia-mes-barra { width: 45%; max-width: 9px; border-radius: 2px 2px 0 0; }
+.dia-mes.es-hoy .dia-etiqueta { color: var(--vino); font-weight: 600; }
+.dia-mes.es-futuro { opacity: 0.35; }
+
+.grilla-balance {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+  align-items: start;
+  margin-top: 1.25rem;
+}
+.barras li { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 0.75rem; padding: 0.45rem 0; }
+.barras li.vacio { display: block; padding: 0.5rem 0; }
+.barra-nombre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.barra-monto { font-variant-numeric: tabular-nums; }
+.barra-fondo { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: #f1e8e9; }
+.barra-relleno { display: block; height: 100%; border-radius: 3px; background: var(--vino); }
+#bal-medios .barra-relleno { background: var(--botella); }
+.panel-texto-final { margin: 0.75rem 0 0; font-size: 0.85rem; }
+
 /* ---------- Pantallas más chicas ---------- */
 
 @media (max-width: 1100px) {
-  .grilla-resumen, .grilla-ventas { grid-template-columns: 1fr; }
+  .grilla-resumen, .grilla-ventas, .grilla-caja, .grilla-balance { grid-template-columns: 1fr; }
+  .indicadores.indicadores-3 { grid-template-columns: 1fr; }
+  .indicadores-3 .indicador + .indicador { border-left: none; border-top: 1px solid var(--linea); }
   .indicadores { grid-template-columns: repeat(2, 1fr); }
   .indicador:nth-child(3) { border-left: none; }
   .indicador:nth-child(n + 3) { border-top: 1px solid var(--linea); }
@@ -782,6 +925,7 @@ button, input, select { font: inherit; color: inherit; }
   .carrito-item { grid-template-columns: 1fr 60px 28px; }
   .carrito-subtotal { display: none; }
   .vuelto { grid-template-columns: 1fr; }
+  .billetes { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 860px) {

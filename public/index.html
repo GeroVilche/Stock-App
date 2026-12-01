@@ -31,6 +31,14 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg>
           Ventas
         </a>
+        <a href="#caja" data-vista="caja">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h3"/></svg>
+          Caja
+        </a>
+        <a href="#balance" data-vista="balance">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          Balance
+        </a>
         <a href="#productos" data-vista="productos">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5h4v3.2c0 .9 2.5 2 2.5 4.6V20a1.5 1.5 0 0 1-1.5 1.5H9A1.5 1.5 0 0 1 7.5 20v-9.7c0-2.6 2.5-3.7 2.5-4.6V2.5Z"/><path d="M7.5 13.5h9"/></svg>
           Productos
@@ -175,6 +183,103 @@
         </div>
       </section>
 
+      <!-- CAJA -->
+      <section class="vista" id="vista-caja" hidden>
+        <div class="grilla-caja">
+          <section class="panel">
+            <div class="panel-cabecera">
+              <h2>Caja de hoy</h2>
+              <span class="panel-nota" id="caja-estado"></span>
+            </div>
+            <dl class="cuenta">
+              <div><dt>Efectivo al abrir</dt><dd id="caja-inicial"></dd></div>
+              <div><dt>Más ventas en efectivo</dt><dd id="caja-ingresos"></dd></div>
+              <div><dt>Menos gastos en efectivo</dt><dd id="caja-egresos"></dd></div>
+              <div class="cuenta-total"><dt>Debería haber</dt><dd id="caja-esperado"></dd></div>
+            </dl>
+            <p class="resultado-cierre" id="caja-resultado" hidden></p>
+            <button class="btn btn-vino btn-ancho" data-abrir="dialogo-cierre" id="btn-cerrar-caja">Cerrar caja</button>
+          </section>
+
+          <section class="panel">
+            <div class="panel-cabecera">
+              <h2>Hoy por medio de pago</h2>
+            </div>
+            <div class="tabla-desplazable">
+              <table class="tabla tabla-compacta">
+                <thead><tr><th>Medio</th><th class="num">Entró</th><th class="num">Salió</th></tr></thead>
+                <tbody id="caja-medios"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel panel-tabla">
+          <div class="panel-cabecera">
+            <h2>Gastos del mes</h2>
+            <button class="btn btn-claro btn-chico" data-abrir="dialogo-gasto">Registrar gasto</button>
+          </div>
+          <div class="tabla-desplazable">
+            <table class="tabla">
+              <thead>
+                <tr><th>Fecha</th><th>Categoría</th><th>Descripción</th><th>Pago</th><th class="num">Monto</th><th><span class="solo-lectores">Acciones</span></th></tr>
+              </thead>
+              <tbody id="tabla-gastos"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- BALANCE -->
+      <section class="vista" id="vista-balance" hidden>
+        <div class="selector-mes">
+          <label for="mes-balance">Mes</label>
+          <input type="month" id="mes-balance">
+        </div>
+
+        <div class="indicadores indicadores-3">
+          <div class="indicador">
+            <span class="indicador-nombre">Entró</span>
+            <span class="indicador-valor" id="bal-entro">—</span>
+            <span class="indicador-detalle" id="bal-entro-detalle"></span>
+          </div>
+          <div class="indicador">
+            <span class="indicador-nombre">Salió</span>
+            <span class="indicador-valor" id="bal-salio">—</span>
+            <span class="indicador-detalle" id="bal-salio-detalle"></span>
+          </div>
+          <div class="indicador">
+            <span class="indicador-nombre">Quedó</span>
+            <span class="indicador-valor" id="bal-quedo">—</span>
+            <span class="indicador-detalle">lo que entró menos lo que salió</span>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="panel-cabecera">
+            <h2>Día a día</h2>
+            <span class="leyenda"><span class="punto punto-entro"></span>Entró <span class="punto punto-salio"></span>Salió</span>
+          </div>
+          <div class="grafico-mes" id="grafico-mes"></div>
+        </section>
+
+        <div class="grilla-balance">
+          <section class="panel">
+            <div class="panel-cabecera"><h2>Gastos por categoría</h2></div>
+            <ul class="lista barras" id="bal-categorias"></ul>
+          </section>
+          <section class="panel">
+            <div class="panel-cabecera"><h2>Ventas por medio de pago</h2></div>
+            <ul class="lista barras" id="bal-medios"></ul>
+          </section>
+          <section class="panel">
+            <div class="panel-cabecera"><h2>Margen de lo vendido</h2></div>
+            <dl class="cuenta" id="bal-margen"></dl>
+            <p class="panel-texto panel-texto-final" id="bal-margen-nota"></p>
+          </section>
+        </div>
+      </section>
+
       <!-- PRODUCTOS -->
       <section class="vista" id="vista-productos" hidden>
         <section class="panel panel-tabla">
@@ -307,14 +412,75 @@
           <input type="number" id="nuevo-precio" min="1" step="0.01" required>
         </div>
         <div>
-          <label for="nuevo-minimo">Stock mínimo</label>
-          <input type="number" id="nuevo-minimo" min="0" value="0" required>
+          <label for="nuevo-costo">Precio de costo (opcional)</label>
+          <input type="number" id="nuevo-costo" min="0" step="0.01">
         </div>
       </div>
+      <label for="nuevo-minimo">Stock mínimo</label>
+      <input type="number" id="nuevo-minimo" min="0" value="0" required>
       <p class="dialogo-error" role="alert"></p>
       <div class="dialogo-botones">
         <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>
         <button type="submit" class="btn btn-vino">Crear producto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialogo" id="dialogo-gasto" aria-labelledby="titulo-gasto">
+    <form id="form-gasto">
+      <h2 id="titulo-gasto">Registrar gasto</h2>
+      <label for="gasto-categoria">Categoría</label>
+      <select id="gasto-categoria" required></select>
+      <button type="button" class="btn-texto" id="btn-nueva-categoria">Crear una categoría nueva</button>
+      <div class="nueva-categoria" id="bloque-nueva-categoria" hidden>
+        <input type="text" id="nueva-categoria" placeholder="Ej: Publicidad en Instagram" maxlength="60" aria-label="Nombre de la categoría nueva">
+        <button type="button" class="btn btn-claro" id="btn-guardar-categoria">Crear</button>
+      </div>
+      <label for="gasto-descripcion">Descripción (opcional)</label>
+      <input type="text" id="gasto-descripcion" maxlength="120" placeholder="Ej: Honorarios de noviembre">
+      <div class="dos-columnas">
+        <div>
+          <label for="gasto-medio">Cómo se pagó</label>
+          <select id="gasto-medio"></select>
+        </div>
+        <div>
+          <label for="gasto-monto">Monto</label>
+          <input type="number" id="gasto-monto" min="1" step="0.01" required>
+        </div>
+      </div>
+      <label for="gasto-fecha">Fecha</label>
+      <input type="date" id="gasto-fecha" required>
+      <p class="dialogo-error" role="alert"></p>
+      <div class="dialogo-botones">
+        <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>
+        <button type="submit" class="btn btn-vino">Registrar gasto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialogo dialogo-ancho" id="dialogo-cierre" aria-labelledby="titulo-cierre">
+    <form id="form-cierre">
+      <h2 id="titulo-cierre">Cerrar caja</h2>
+      <p class="panel-texto">Contá el efectivo que hay en la caja y cargalo. El sistema lo compara con lo que debería haber.</p>
+      <label for="cierre-inicial">Efectivo al abrir</label>
+      <input type="number" id="cierre-inicial" min="0" step="0.01" required>
+      <p class="cierre-esperado" id="cierre-esperado"></p>
+      <div class="contado-cabecera">
+        <label for="cierre-contado">Efectivo contado ahora</label>
+        <button type="button" class="btn-texto" id="btn-contar-billetes" aria-expanded="false" aria-controls="contador-billetes">Contar por billetes</button>
+      </div>
+      <input type="number" id="cierre-contado" min="0" step="0.01" required>
+      <div class="contador-billetes" id="contador-billetes" hidden>
+        <p class="contador-ayuda">Poné cuántos billetes hay de cada uno. El total se calcula solo.</p>
+        <div class="billetes" id="lista-billetes"></div>
+      </div>
+      <p class="cierre-diferencia" id="cierre-diferencia"></p>
+      <label for="cierre-nota">Nota (opcional)</label>
+      <input type="text" id="cierre-nota" maxlength="300" placeholder="Ej: faltan $500 de un vuelto">
+      <p class="dialogo-error" role="alert"></p>
+      <div class="dialogo-botones">
+        <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>
+        <button type="submit" class="btn btn-vino">Cerrar caja</button>
       </div>
     </form>
   </dialog>
