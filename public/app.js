@@ -20,6 +20,10 @@ const estado = {
   comprasRecientes: [],
   reclamos: [],
   costos: [],
+  pedidos: [],
+  clientes: [],
+  filtroHistorial: 'todos',
+  negocio: '',
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -27,7 +31,7 @@ const dinero = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'AR
 const numero = new Intl.NumberFormat('es-AR');
 const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste' };
 const VISTAS = {
-  resumen: 'Resumen', ventas: 'Ventas', caja: 'Caja', balance: 'Balance', proveedores: 'Proveedores',
+  resumen: 'Resumen', ventas: 'Ventas', pedidos: 'Pedidos', caja: 'Caja', balance: 'Balance', proveedores: 'Proveedores',
   productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer',
 };
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
@@ -95,6 +99,8 @@ const cambioDe = (movimiento) => (movimiento.tipo === 'venta' ? -movimiento.cant
 const conSigno = (n) => (n > 0 ? `+${n}` : `−${Math.abs(n)}`);
 const categoriaDe = (producto) => producto.categoria || 'Sin categoría';
 const estaBajo = (producto) => producto.stock < producto.stock_minimo;
+// Lo que se puede vender: el stock menos lo reservado para pedidos en curso.
+const disponibleDe = (producto) => producto.stock - (producto.reservado || 0);
 
 function avisar(texto, esError = false) {
   const aviso = $('#aviso');
@@ -109,7 +115,7 @@ function avisar(texto, esError = false) {
 
 async function cargarTodo() {
   const [productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto,
-    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos] = await Promise.all([
+    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos, pedidos, clientes] = await Promise.all([
     api('/stock'),
     api('/movimientos?limite=100'),
     api('/resumen'),
@@ -124,10 +130,12 @@ async function cargarTodo() {
     api('/compras/recientes'),
     api('/reclamos'),
     api('/costos'),
+    api('/pedidos'),
+    api('/clientes'),
   ]);
   Object.assign(estado, {
     productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto,
-    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos,
+    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos, pedidos, clientes,
   });
   dibujar();
   await cargarBalance();
@@ -149,6 +157,7 @@ function dibujar() {
   dibujarCaja();
   dibujarGastos();
   dibujarProveedores();
+  dibujarPedidos();
   dibujarFormularios();
 }
 
@@ -222,7 +231,7 @@ function filaProducto(p, completa = false) {
   const bajo = estaBajo(p);
   return `
     <tr class="${bajo ? 'fila-baja' : ''}">
-      <td><strong>${esc(p.nombre)}</strong><span class="sub">${esc(categoriaDe(p))}</span></td>
+      <td><strong>${esc(p.nombre)}</strong><span class="sub">${esc(categoriaDe(p))}${p.reservado ? ` · <span class="texto-reservado">${p.reservado} reservados</span>` : ''}</span></td>
       <td>
         <div class="stock">
           <span class="stock-cantidad">${p.stock}</span>
@@ -324,7 +333,7 @@ function dibujarVentas() {
     return `
       <tr>
         <td class="fecha-celda">${fecha.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}
-          <span class="sub">${fecha.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}, venta #${v.id}</span></td>
+          <span class="sub">${fecha.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}, ${v.pedido_id ? `pedido #${v.pedido_id}` : `venta #${v.id}`}</span></td>
         <td class="detalle-venta">${(v.items || []).map((i) => `${i.cantidad} × ${esc(i.nombre)}`).join('<br>')}</td>
         <td>${(v.pagos || []).map((p) => `<span class="medio medio-${p.medio}">${MEDIOS[p.medio]}${varios ? ` ${dinero.format(p.monto)}` : ''}</span>`).join(' ')}</td>
         <td class="num"><strong>${dinero.format(v.total)}</strong></td>
@@ -513,6 +522,513 @@ function dibujarPendientes() {
   }).join('') || '<li class="vacio">No le debés nada a ningún proveedor.</li>';
 }
 
+// ---------- Pedidos ----------
+
+const ESTADOS_PEDIDO = {
+  nuevo: 'Nuevo', preparando: 'Preparando', listo: 'Listo', en_camino: 'En camino',
+  entregado: 'Entregado', cancelado: 'Cancelado',
+};
+const COLUMNAS_TABLERO = [
+  ['nuevo', 'Nuevos'], ['preparando', 'Preparando'], ['listo', 'Listos'], ['en_camino', 'En camino'],
+];
+const ENTREGAS = { retiro: 'Retira', envio: 'Envío', correo: 'Correo' };
+const estaActivo = (p) => !['entregado', 'cancelado'].includes(p.estado);
+const pedidoPorId = (id) => estado.pedidos.find((p) => p.id === id);
+
+// El paso que sigue: el que retira no pasa por "en camino".
+function siguientePaso(p) {
+  const pasos = p.entrega === 'retiro'
+    ? ['nuevo', 'preparando', 'listo', 'entregado']
+    : ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
+  return pasos[pasos.indexOf(p.estado) + 1];
+}
+const TEXTO_PASO = { preparando: 'Preparar', listo: 'Marcar listo', en_camino: 'Despachar', entregado: 'Entregar' };
+
+const resumenItems = (p) => (p.items || []).map((i) => `${i.cantidad} ${i.nombre}`).join(', ');
+
+// Para cuándo es: "hoy", "mañana", "atrasado 2 días" o la fecha.
+function textoFecha(p) {
+  if (!p.fecha_entrega) return '';
+  const dias = diasHasta(p.fecha_entrega);
+  if (dias < 0 && estaActivo(p)) return `atrasado ${-dias} ${dias === -1 ? 'día' : 'días'}`;
+  if (dias === 0) return 'hoy';
+  if (dias === 1) return 'mañana';
+  return fechaCorta(p.fecha_entrega);
+}
+
+function textoEntrega(p) {
+  if (p.entrega === 'retiro') return ['Retira', p.horario].filter(Boolean).join(' · ');
+  if (p.entrega === 'envio') return `Envío · ${p.direccion || ''}`;
+  return [p.correo || 'Correo', p.seguimiento || p.localidad].filter(Boolean).join(' · ');
+}
+
+function chipPago(p) {
+  if (p.pago) return '<span class="chip-pago es-pagado">Pagado</span>';
+  return `<span class="chip-pago es-pendiente">Cobra al ${p.entrega === 'retiro' ? 'retirar' : 'entregar'}</span>`;
+}
+
+// Teléfono argentino → formato de WhatsApp (549 + característica + número).
+function numeroWhatsApp(telefono) {
+  let digitos = String(telefono || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (!digitos) return '';
+  if (!digitos.startsWith('54')) digitos = `549${digitos}`;
+  return digitos;
+}
+
+// El mensaje cambia según en qué etapa está el pedido.
+function mensajeWhatsApp(p) {
+  const nombre = p.cliente.split(' ')[0];
+  const cobro = p.pago ? '' : ` El total es ${dinero.format(p.total)}.`;
+  if (p.estado === 'listo' && p.entrega === 'retiro') {
+    return `¡Hola ${nombre}! Tu pedido #${p.id} ya está listo para retirar en ${estado.negocio}.${cobro}`;
+  }
+  if (p.estado === 'en_camino' && p.entrega === 'correo') {
+    return `¡Hola ${nombre}! Tu pedido #${p.id} ya fue despachado por ${p.correo || 'correo'}. Código de seguimiento: ${p.seguimiento}.${p.dias_estimados ? ` Tarda aproximadamente ${p.dias_estimados}.` : ''}`;
+  }
+  if (p.estado === 'en_camino' || (p.estado === 'listo' && p.entrega === 'envio')) {
+    return `¡Hola ${nombre}! Tu pedido #${p.id} ya sale para ${p.direccion || 'tu casa'}.${cobro}`;
+  }
+  if (p.estado === 'entregado') return `¡Gracias por tu compra, ${nombre}! Cualquier cosa, estamos a disposición.`;
+  return `¡Hola ${nombre}! Recibimos tu pedido #${p.id}: ${resumenItems(p)}. Total: ${dinero.format(p.total)}. Te avisamos cuando esté listo.`;
+}
+
+function enlaceWhatsApp(p) {
+  const numero = numeroWhatsApp(p.telefono);
+  return numero ? `https://wa.me/${numero}?text=${encodeURIComponent(mensajeWhatsApp(p))}` : '';
+}
+
+function botonesPedido(p) {
+  const paso = siguientePaso(p);
+  const whatsapp = enlaceWhatsApp(p);
+  return `
+    <div class="tarjeta-botones">
+      ${paso ? `<button class="btn btn-claro btn-chico" data-avanzar="${p.id}">${TEXTO_PASO[paso]}</button>` : ''}
+      ${whatsapp ? `<a class="btn-icono" data-whatsapp href="${whatsapp}" target="_blank" rel="noopener" aria-label="Escribirle a ${esc(p.cliente)} por WhatsApp" title="Avisar por WhatsApp">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 20.5l1.3-4A8.5 8.5 0 1 1 8 19.4z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 .8a4 4 0 0 1-2-2l.8-1-1-2z"/></svg>
+      </a>` : ''}
+    </div>`;
+}
+
+// Para hoy: lo que vence hoy o está atrasado, y lo que hay que despachar por correo.
+function esParaHoy(p) {
+  if (!estaActivo(p)) return false;
+  if (p.fecha_entrega && diasHasta(p.fecha_entrega) <= 0) return true;
+  return p.entrega === 'correo' && p.estado !== 'en_camino';
+}
+
+function dibujarPedidos() {
+  const activos = estado.pedidos.filter(estaActivo);
+  const paraHoy = activos.filter(esParaHoy);
+  const contador = $('#contador-pedidos');
+  contador.textContent = paraHoy.length;
+  contador.hidden = paraHoy.length === 0;
+
+  $('#lista-hoy').innerHTML = paraHoy.map((p) => {
+    const atrasado = p.fecha_entrega && diasHasta(p.fecha_entrega) < 0;
+    const cuandoTexto = p.fecha_entrega ? textoFecha(p) : 'despachar';
+    return `
+      <li class="item fila-hoy" data-ver-pedido="${p.id}">
+        <span class="etiqueta-hoy${atrasado ? ' es-atrasado' : ''}">${cuandoTexto}</span>
+        <div class="item-texto">
+          <strong>#${p.id} ${esc(p.cliente)} <span class="apagado">· ${ESTADOS_PEDIDO[p.estado]}</span></strong>
+          <span class="sub">${esc(textoEntrega(p))} · ${esc(resumenItems(p))}</span>
+        </div>
+        ${chipPago(p)}
+        ${botonesPedido(p)}
+      </li>`;
+  }).join('') || '<li class="vacio">No hay nada pendiente para hoy.</li>';
+
+  $('#tablero').innerHTML = COLUMNAS_TABLERO.map(([clave, titulo]) => {
+    const deLaColumna = activos.filter((p) => p.estado === clave);
+    return `
+      <section class="columna-tablero">
+        <h3>${titulo} <span>${deLaColumna.length}</span></h3>
+        ${deLaColumna.map((p) => {
+          const fecha = textoFecha(p);
+          return `
+            <article class="tarjeta-pedido${esParaHoy(p) ? ' es-hoy' : ''}" data-ver-pedido="${p.id}" tabindex="0">
+              <div class="tarjeta-cabecera">
+                <strong>#${p.id} ${esc(p.cliente)}</strong>
+                ${fecha ? `<span class="fecha-tarjeta${fecha.startsWith('atrasado') ? ' es-atrasado' : ''}">${fecha}</span>` : ''}
+              </div>
+              <p class="tarjeta-items">${esc(resumenItems(p))}</p>
+              <p class="tarjeta-entrega">${esc(textoEntrega(p))}</p>
+              <div class="tarjeta-pie">${chipPago(p)}<strong>${dinero.format(p.total)}</strong></div>
+              ${botonesPedido(p)}
+            </article>`;
+        }).join('') || '<p class="columna-vacia">—</p>'}
+      </section>`;
+  }).join('');
+
+  dibujarHistorial();
+}
+
+function dibujarHistorial() {
+  const cerrados = estado.pedidos
+    .filter((p) => !estaActivo(p))
+    .filter((p) => estado.filtroHistorial === 'todos' || p.estado === estado.filtroHistorial)
+    .filter((p) => coincideBusqueda(`#${p.id} ${p.cliente} ${resumenItems(p)}`))
+    .sort((a, b) => (b.entregado_el || b.cancelado_el).localeCompare(a.entregado_el || a.cancelado_el) || b.id - a.id);
+  $('#conteo-historial').textContent = `${cerrados.length} ${cerrados.length === 1 ? 'pedido' : 'pedidos'}`;
+  $('#tabla-historial').innerHTML = cerrados.map((p) => `
+    <tr class="fila-clic" data-ver-pedido="${p.id}">
+      <td class="fecha-celda">#${p.id}<span class="sub">${fechaCorta(p.entregado_el || p.cancelado_el)}</span></td>
+      <td>${esc(p.cliente)}</td>
+      <td class="detalle-venta">${esc(resumenItems(p))}</td>
+      <td>${ENTREGAS[p.entrega]}${p.entrega === 'correo' && p.seguimiento ? `<span class="sub">${esc(p.seguimiento)}</span>` : ''}</td>
+      <td><span class="estado-pedido estado-${p.estado}">${ESTADOS_PEDIDO[p.estado]}</span></td>
+      <td class="num"><strong>${dinero.format(p.total)}</strong></td>
+    </tr>`).join('')
+    || '<tr><td colspan="6" class="vacio">Acá van a quedar los pedidos entregados y cancelados.</td></tr>';
+}
+
+async function accionPedido(url, cuerpo = {}) {
+  const datos = await api(url, { method: 'POST', body: JSON.stringify(cuerpo) });
+  avisar(`${datos.mensaje}.`);
+  await cargarTodo();
+}
+
+// Desde la tarjeta: avanza un paso. Si toca entregar y falta cobrar, abre el detalle para elegir el medio.
+async function avanzarPedido(id, boton) {
+  const p = pedidoPorId(id);
+  if (siguientePaso(p) === 'entregado' && !p.pago) {
+    abrirDialogo('dialogo-detalle-pedido', { pedidoId: id });
+    $('#dialogo-detalle-pedido .dialogo-error').textContent = 'Falta cobrarlo: elegí con qué paga y tocá "Cobrar y entregar".';
+    return;
+  }
+  if (siguientePaso(p) === 'en_camino' && p.entrega === 'correo' && !p.seguimiento) {
+    abrirDialogo('dialogo-detalle-pedido', { pedidoId: id });
+    $('#dialogo-detalle-pedido .dialogo-error').textContent = 'Escribí el código de seguimiento que te dio el correo y tocá "Despachar".';
+    $('#envio-seguimiento').focus();
+    return;
+  }
+  boton.disabled = true;
+  try {
+    await accionPedido(siguientePaso(p) === 'entregado' ? `/pedidos/${id}/entregar` : `/pedidos/${id}/avanzar`);
+  } catch (error) {
+    avisar(error.message, true);
+    boton.disabled = false;
+  }
+}
+
+// ---------- Detalle de un pedido ----------
+
+let pedidoAbierto = null;
+
+function dibujarDetallePedido(id) {
+  const p = pedidoPorId(id);
+  pedidoAbierto = p;
+  const activo = estaActivo(p);
+  $('#titulo-detalle-pedido').textContent = `Pedido #${p.id}`;
+  $('#detalle-estado').className = `estado-pedido estado-${p.estado}`;
+  $('#detalle-estado').textContent = ESTADOS_PEDIDO[p.estado];
+
+  const productos = (p.items || []).reduce((suma, i) => suma + i.cantidad * i.precio, 0);
+  const fechas = [`Creado el ${fechaCorta(p.creado.slice(0, 10))}`];
+  if (p.entregado_el) fechas.push(`entregado el ${fechaCorta(p.entregado_el)}`);
+  if (p.cancelado_el) fechas.push(`cancelado el ${fechaCorta(p.cancelado_el)}`);
+  let entrega = ENTREGAS[p.entrega];
+  if (p.fecha_entrega) entrega += ` · ${textoFecha(p)}${p.horario ? `, ${esc(p.horario)}` : ''}`;
+  if (p.entrega !== 'retiro') entrega += `<br>${esc([p.direccion, p.localidad].filter(Boolean).join(', '))}`;
+  if (p.entrega === 'correo' && p.dias_estimados) entrega += `<br>Tarda ${esc(p.dias_estimados)}`;
+
+  $('#detalle-cuerpo').innerHTML = `
+    <dl class="datos-pedido">
+      <div><dt>Cliente</dt><dd>${esc(p.cliente)}${p.telefono ? `<span class="sub">${esc(p.telefono)}</span>` : ''}</dd></div>
+      <div><dt>Entrega</dt><dd>${entrega}</dd></div>
+      <div><dt>Pago</dt><dd>${p.pago
+        ? `Pagado con ${MEDIOS[p.pago.medio]} el ${fechaCorta(p.pago.fecha)}`
+        : `<span class="texto-pendiente">Falta cobrar ${dinero.format(p.total)}</span>`}</dd></div>
+      ${p.nota ? `<div><dt>Nota</dt><dd>${esc(p.nota)}</dd></div>` : ''}
+    </dl>
+    <ul class="lineas-pedido">
+      ${(p.items || []).map((i) => `<li><span>${i.cantidad} × ${esc(i.nombre)}</span><span>${dinero.format(i.cantidad * i.precio)}</span></li>`).join('')}
+      ${p.entrega !== 'retiro' ? `<li class="apagado"><span>Envío</span><span>${p.costo_envio ? dinero.format(p.costo_envio) : 'Gratis'}</span></li>` : ''}
+      <li class="total-pedido"><span>Total</span><strong>${dinero.format(productos + p.costo_envio)}</strong></li>
+    </ul>
+    <p class="sub">${fechas.join(' · ')}</p>`;
+
+  // Datos del correo, editables mientras el pedido está en curso.
+  const conCorreo = p.entrega === 'correo' && activo;
+  $('#detalle-envio').hidden = !conCorreo;
+  if (conCorreo) {
+    $('#envio-correo').value = p.correo || '';
+    $('#envio-seguimiento').value = p.seguimiento || '';
+    $('#envio-dias').value = p.dias_estimados || '';
+  }
+
+  // Cobro: solo si está en curso y sin cobrar.
+  const sinCobrar = activo && !p.pago;
+  $('#detalle-cobro').hidden = !sinCobrar;
+  $('#detalle-medio').innerHTML = Object.entries(MEDIOS).map(([valor, nombre]) => `<option value="${valor}">${nombre}</option>`).join('');
+
+  const paso = siguientePaso(p);
+  $('#btn-avanzar-pedido').hidden = !paso;
+  $('#btn-avanzar-pedido').textContent = paso === 'entregado' && !p.pago ? 'Cobrar y entregar' : TEXTO_PASO[paso] || '';
+  $('#btn-cancelar-pedido').hidden = !activo;
+  $('#btn-cancelar-pedido').textContent = 'Cancelar pedido';
+  delete $('#btn-cancelar-pedido').dataset.confirmar;
+  const whatsapp = enlaceWhatsApp(p);
+  $('#detalle-whatsapp').hidden = !whatsapp;
+  $('#detalle-whatsapp').href = whatsapp || '#';
+}
+
+const errorDetalle = (texto) => { $('#dialogo-detalle-pedido .dialogo-error').textContent = texto; };
+
+async function accionDetalle(boton, url, cuerpo) {
+  boton.disabled = true;
+  try {
+    await accionPedido(url, cuerpo);
+    $('#dialogo-detalle-pedido').close();
+  } catch (error) {
+    errorDetalle(error.message);
+  } finally {
+    boton.disabled = false;
+  }
+}
+
+// Guarda lo que está escrito en los datos del correo (sin tener que tocar "Guardar datos del envío").
+async function guardarEnvioEscrito(p) {
+  await api(`/pedidos/${p.id}/envio`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      correo: $('#envio-correo').value,
+      seguimiento: $('#envio-seguimiento').value,
+      diasEstimados: $('#envio-dias').value,
+    }),
+  });
+}
+
+$('#btn-avanzar-pedido').addEventListener('click', async (evento) => {
+  const p = pedidoAbierto;
+  const paso = siguientePaso(p);
+  if (paso === 'entregado') {
+    accionDetalle(evento.target, `/pedidos/${p.id}/entregar`, p.pago ? {} : { medio: $('#detalle-medio').value });
+    return;
+  }
+  // Al despachar por correo, primero se guarda el código de seguimiento que se escribió.
+  if (paso === 'en_camino' && p.entrega === 'correo') {
+    if (!$('#envio-seguimiento').value.trim()) {
+      errorDetalle('Escribí el código de seguimiento que te dio el correo y tocá "Despachar".');
+      $('#envio-seguimiento').focus();
+      return;
+    }
+    try {
+      await guardarEnvioEscrito(p);
+    } catch (error) {
+      errorDetalle(error.message);
+      return;
+    }
+  }
+  accionDetalle(evento.target, `/pedidos/${p.id}/avanzar`);
+});
+
+$('#btn-cobrar-pedido').addEventListener('click', (evento) => {
+  accionDetalle(evento.target, `/pedidos/${pedidoAbierto.id}/cobrar`, { medio: $('#detalle-medio').value });
+});
+
+$('#btn-guardar-envio').addEventListener('click', async (evento) => {
+  const boton = evento.target;
+  boton.disabled = true;
+  try {
+    await guardarEnvioEscrito(pedidoAbierto);
+    avisar('Datos del envío guardados.');
+    await cargarTodo();
+    errorDetalle('');
+    dibujarDetallePedido(pedidoAbierto.id);
+  } catch (error) {
+    errorDetalle(error.message);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+// Cancelar pide confirmación en el mismo botón. Si estaba cobrado, se registra la devolución.
+$('#btn-cancelar-pedido').addEventListener('click', (evento) => {
+  const boton = evento.target;
+  const p = pedidoAbierto;
+  if (boton.dataset.confirmar !== 'si') {
+    boton.dataset.confirmar = 'si';
+    boton.textContent = p.pago
+      ? `¿Seguro? Se registra la devolución de ${dinero.format(p.total)} con ${MEDIOS[p.pago.medio]}`
+      : '¿Seguro? Tocá de nuevo para cancelar';
+    return;
+  }
+  accionDetalle(boton, `/pedidos/${p.id}/cancelar`, p.pago ? { medioDevolucion: p.pago.medio } : {});
+});
+
+// ---------- Hoja de reparto ----------
+
+function dibujarReparto() {
+  const envios = estado.pedidos
+    .filter((p) => estaActivo(p) && p.entrega === 'envio' && (!p.fecha_entrega || diasHasta(p.fecha_entrega) <= 0))
+    .sort((a, b) => (a.direccion || '').localeCompare(b.direccion || ''));
+  const hoy = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const aCobrar = envios.filter((p) => !p.pago).reduce((suma, p) => suma + p.total, 0);
+  $('#reparto-fecha').textContent = envios.length
+    ? `${hoy.charAt(0).toUpperCase() + hoy.slice(1)} · ${envios.length} ${envios.length === 1 ? 'envío' : 'envíos'} · a cobrar ${dinero.format(aCobrar)}`
+    : 'No hay envíos para hoy.';
+  $('#lista-reparto').innerHTML = envios.map((p) => `
+    <li>
+      <div class="reparto-direccion"><strong>${esc(p.direccion || 'Sin dirección')}</strong>${p.localidad ? `, ${esc(p.localidad)}` : ''}</div>
+      <div>#${p.id} ${esc(p.cliente)}${p.telefono ? ` · ${esc(p.telefono)}` : ''}${p.horario ? ` · ${esc(p.horario)}` : ''}</div>
+      <div class="sub">${esc(resumenItems(p))}${p.nota ? ` · ${esc(p.nota)}` : ''}</div>
+      <div class="reparto-cobro${p.pago ? '' : ' es-cobrar'}">${p.pago ? 'Pagado' : `Cobrar ${dinero.format(p.total)}`}</div>
+    </li>`).join('');
+}
+
+$('#btn-imprimir-reparto').addEventListener('click', () => window.print());
+
+// ---------- Nuevo pedido ----------
+
+const nuevoPedido = { items: [], clienteId: null };
+const errorPedido = (texto) => { $('#form-pedido .dialogo-error').textContent = texto; };
+const entregaElegida = () => document.querySelector('input[name="entrega"]:checked').value;
+
+$('#pedido-medio').innerHTML = Object.entries(MEDIOS).map(([valor, nombre]) => `<option value="${valor}">${nombre}</option>`).join('');
+
+function prepararPedido() {
+  nuevoPedido.items = [];
+  nuevoPedido.clienteId = null;
+  $('#form-pedido').reset();
+  $('#lista-clientes').innerHTML = estado.clientes
+    .map((c) => `<option value="${esc(c.nombre)}">${esc([c.telefono, c.localidad].filter(Boolean).join(' · '))}</option>`).join('');
+  $('#pedido-fecha').value = hoyArgentina();
+  $('#pedido-fecha').min = hoyArgentina();
+  $('#pedido-cliente-ayuda').textContent = '';
+  dibujarFormularios();
+  cambioDeEntrega();
+  dibujarItemsPedido();
+}
+
+// Si el nombre coincide con un cliente que ya existe, se usan sus datos.
+$('#pedido-cliente').addEventListener('input', () => {
+  const nombre = $('#pedido-cliente').value.trim().toLowerCase();
+  const encontrado = estado.clientes.find((c) => c.nombre.toLowerCase() === nombre);
+  nuevoPedido.clienteId = encontrado ? encontrado.id : null;
+  $('#pedido-cliente-ayuda').textContent = encontrado
+    ? `Cliente que ya tenés cargado${encontrado.pedidos ? ` (${encontrado.pedidos} ${encontrado.pedidos === 1 ? 'pedido anterior' : 'pedidos anteriores'})` : ''}.`
+    : (nombre ? 'Cliente nuevo: se guarda con el pedido.' : '');
+  if (encontrado) {
+    if (!$('#pedido-telefono').value) $('#pedido-telefono').value = encontrado.telefono || '';
+    if (!$('#pedido-direccion').value) $('#pedido-direccion').value = encontrado.direccion || '';
+    if (!$('#pedido-localidad').value) $('#pedido-localidad').value = encontrado.localidad || '';
+  }
+});
+
+// Cada forma de entrega muestra sus campos. Por correo se cobra antes y no en efectivo.
+function cambioDeEntrega() {
+  const entrega = entregaElegida();
+  $('#bloque-fecha').hidden = entrega === 'correo';
+  $('#bloque-direccion').hidden = entrega === 'retiro';
+  $('#bloque-correo').hidden = entrega !== 'correo';
+  $('#bloque-envio').hidden = entrega === 'retiro';
+  const pagado = $('#pedido-pagado');
+  const efectivo = $('#pedido-medio').querySelector('option[value="efectivo"]');
+  if (entrega === 'correo') {
+    pagado.checked = true;
+    pagado.disabled = true;
+    efectivo.disabled = true;
+    if ($('#pedido-medio').value === 'efectivo') $('#pedido-medio').value = 'transferencia';
+  } else {
+    pagado.disabled = false;
+    efectivo.disabled = false;
+  }
+  dibujarPagoPedido();
+  dibujarItemsPedido();
+}
+document.querySelectorAll('input[name="entrega"]').forEach((r) => r.addEventListener('change', cambioDeEntrega));
+$('#pedido-pagado').addEventListener('change', dibujarPagoPedido);
+$('#pedido-envio').addEventListener('input', dibujarItemsPedido);
+
+function dibujarPagoPedido() {
+  const entrega = entregaElegida();
+  const pagado = $('#pedido-pagado').checked;
+  $('#pedido-medio').hidden = !pagado;
+  let ayuda = `Se cobra cuando ${entrega === 'retiro' ? 'lo retira' : 'se entrega'}. Hasta entonces, la plata no entra en la caja.`;
+  if (pagado) ayuda = 'Entra en la caja de hoy como una venta.';
+  if (entrega === 'correo') ayuda = 'Los envíos por correo se cobran completos antes de despacharlos (sin efectivo).';
+  $('#pedido-pago-ayuda').textContent = ayuda;
+}
+
+$('#btn-agregar-pedido').addEventListener('click', () => {
+  const productoId = Number($('#pedido-producto').value);
+  const cantidad = Number($('#pedido-cantidad').value);
+  const producto = productoPorId(productoId);
+  if (!producto) return errorPedido('Elegí un producto.');
+  if (!Number.isInteger(cantidad) || cantidad < 1) return errorPedido('La cantidad tiene que ser un número entero mayor a 0.');
+  const existente = nuevoPedido.items.find((i) => i.productoId === productoId);
+  const total = cantidad + (existente ? existente.cantidad : 0);
+  if (total > disponibleDe(producto)) {
+    return errorPedido(`De ${producto.nombre} hay ${disponibleDe(producto)} disponibles${producto.reservado ? ` (${producto.reservado} ya están reservados)` : ''}.`);
+  }
+  if (existente) existente.cantidad = total;
+  else nuevoPedido.items.push({ productoId, cantidad });
+  errorPedido('');
+  $('#pedido-cantidad').value = 1;
+  dibujarItemsPedido();
+});
+
+function dibujarItemsPedido() {
+  $('#pedido-vacio').hidden = nuevoPedido.items.length > 0;
+  $('#pedido-items').innerHTML = nuevoPedido.items.map((item, indice) => {
+    const producto = productoPorId(item.productoId);
+    return `
+      <li class="compra-item">
+        <span>${esc(producto.nombre)}<span class="sub">${item.cantidad} × ${dinero.format(producto.precio)}</span></span>
+        <span class="carrito-subtotal">${dinero.format(item.cantidad * producto.precio)}</span>
+        <button type="button" class="btn-quitar" data-quitar-pedido="${indice}" aria-label="Quitar ${esc(producto.nombre)}">×</button>
+      </li>`;
+  }).join('');
+  const productos = nuevoPedido.items.reduce((suma, i) => suma + i.cantidad * productoPorId(i.productoId).precio, 0);
+  const envio = entregaElegida() === 'retiro' ? 0 : Number($('#pedido-envio').value) || 0;
+  $('#pedido-total-detalle').textContent = entregaElegida() === 'retiro' ? 'Total' : `Total (envío ${envio ? dinero.format(envio) : 'gratis'})`;
+  $('#pedido-total').textContent = dinero.format(productos + envio);
+}
+
+$('#pedido-items').addEventListener('click', (evento) => {
+  const boton = evento.target.closest('[data-quitar-pedido]');
+  if (!boton) return;
+  nuevoPedido.items.splice(Number(boton.dataset.quitarPedido), 1);
+  dibujarItemsPedido();
+});
+
+$('#form-pedido').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  if (!nuevoPedido.items.length) return errorPedido('Agregá al menos un producto con el botón "Agregar".');
+  const boton = evento.target.querySelector('[type="submit"]');
+  const entrega = entregaElegida();
+  boton.disabled = true;
+  try {
+    const datos = await api('/pedidos', {
+      method: 'POST',
+      body: JSON.stringify({
+        clienteId: nuevoPedido.clienteId,
+        cliente: { nombre: $('#pedido-cliente').value, telefono: $('#pedido-telefono').value },
+        entrega,
+        items: nuevoPedido.items,
+        fechaEntrega: entrega === 'correo' ? null : $('#pedido-fecha').value,
+        horario: $('#pedido-horario').value,
+        direccion: $('#pedido-direccion').value,
+        localidad: $('#pedido-localidad').value,
+        costoEnvio: Number($('#pedido-envio').value) || 0,
+        correo: $('#pedido-correo').value,
+        diasEstimados: $('#pedido-dias').value,
+        pagado: $('#pedido-pagado').checked,
+        medio: $('#pedido-medio').value,
+        nota: $('#pedido-nota').value,
+      }),
+    });
+    evento.target.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    errorPedido(error.message);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
 // ---------- Balance ----------
 
 function variacion(actual, anterior) {
@@ -583,10 +1099,10 @@ function dibujarBalance() {
 }
 
 function dibujarFormularios() {
-  for (const select of [$('#venta-producto'), $('#entrada-producto'), $('#compra-producto')]) {
+  for (const select of [$('#venta-producto'), $('#entrada-producto'), $('#compra-producto'), $('#pedido-producto')]) {
     const elegido = select.value;
     select.innerHTML = estado.productos
-      .map((p) => `<option value="${p.id}">${esc(p.nombre)} (hay ${p.stock})</option>`)
+      .map((p) => `<option value="${p.id}">${esc(p.nombre)} (hay ${disponibleDe(p)})</option>`)
       .join('');
     if (elegido) select.value = elegido;
   }
@@ -619,6 +1135,9 @@ function abrirDialogo(id, extra = {}) {
   if (id === 'dialogo-compra') prepararCompra(extra.proveedorId);
   if (id === 'dialogo-producto') prepararProducto(extra.productoId ? productoPorId(extra.productoId) : null);
   if (id === 'dialogo-reclamo') prepararReclamo();
+  if (id === 'dialogo-pedido') prepararPedido();
+  if (id === 'dialogo-detalle-pedido') dibujarDetallePedido(extra.pedidoId);
+  if (id === 'dialogo-reparto') dibujarReparto();
   if (id === 'dialogo-pago') {
     const compra = estado.pendientes.find((c) => c.id === extra.compraId);
     $('#pago-compra-id').value = compra.id;
@@ -686,6 +1205,23 @@ document.addEventListener('click', (evento) => {
   const pagar = objetivo.closest('[data-pagar]');
   if (pagar) abrirDialogo('dialogo-pago', { compraId: Number(pagar.dataset.pagar) });
 
+  // Pedidos: los botones de la tarjeta van primero, para que no abran también el detalle.
+  const avanzar = objetivo.closest('[data-avanzar]');
+  if (avanzar) {
+    avanzarPedido(Number(avanzar.dataset.avanzar), avanzar);
+    return;
+  }
+  if (objetivo.closest('[data-whatsapp]')) return;
+  const verPedido = objetivo.closest('[data-ver-pedido]');
+  if (verPedido) abrirDialogo('dialogo-detalle-pedido', { pedidoId: Number(verPedido.dataset.verPedido) });
+
+  const pestanaHistorial = objetivo.closest('[data-historial]');
+  if (pestanaHistorial) {
+    estado.filtroHistorial = pestanaHistorial.dataset.historial;
+    document.querySelectorAll('[data-historial]').forEach((b) => b.setAttribute('aria-selected', b === pestanaHistorial));
+    dibujarHistorial();
+  }
+
   const editarProducto = objetivo.closest('[data-editar-producto]');
   if (editarProducto) abrirDialogo('dialogo-producto', { productoId: Number(editarProducto.dataset.editarProducto) });
 
@@ -706,10 +1242,24 @@ document.addEventListener('click', (evento) => {
   }
 });
 
-// Clic afuera de la ventana = cerrarla.
+// Las tarjetas de pedidos también se abren con Enter (para usar el teclado).
+document.addEventListener('keydown', (evento) => {
+  const tarjeta = evento.target.closest?.('.tarjeta-pedido');
+  if (evento.key === 'Enter' && tarjeta && evento.target === tarjeta) {
+    abrirDialogo('dialogo-detalle-pedido', { pedidoId: Number(tarjeta.dataset.verPedido) });
+  }
+});
+
+// Las ventanas que solo muestran información se cierran con un clic afuera.
+// Las que tienen un formulario, no: solo con Cancelar o al guardar, para no perder lo que se cargó.
 document.querySelectorAll('dialog').forEach((dialogo) => {
+  const tieneFormulario = Boolean(dialogo.querySelector('form'));
   dialogo.addEventListener('click', (evento) => {
-    if (evento.target === dialogo) dialogo.close();
+    if (evento.target === dialogo && !tieneFormulario) dialogo.close();
+  });
+  // La tecla Escape tampoco cierra un formulario.
+  dialogo.addEventListener('cancel', (evento) => {
+    if (tieneFormulario) evento.preventDefault();
   });
 });
 
@@ -1577,6 +2127,7 @@ $('#buscador').addEventListener('input', (evento) => {
   dibujarTablas();
   dibujarMovimientos();
   dibujarVentas();
+  dibujarPedidos();
 });
 
 // Atajo: la tecla "/" va directo al buscador.
@@ -1605,6 +2156,7 @@ async function iniciar() {
 
   try {
     const negocio = await api('/negocio');
+    estado.negocio = negocio.nombre;
     $('#nombre-negocio').textContent = negocio.nombre;
     document.title = `Stock de ${negocio.nombre}`;
     $('#nombre-usuario').textContent = negocio.usuario;

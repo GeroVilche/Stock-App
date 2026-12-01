@@ -20,6 +20,12 @@ pool.on('connect', (cliente) => {
 
 const CALCULO_STOCK = `COALESCE(SUM(CASE WHEN m.tipo = 'venta' THEN -m.cantidad ELSE m.cantidad END), 0)`;
 
+// Pedidos que todavía no se entregaron ni se cancelaron: sus productos quedan reservados.
+const ESTADOS_ACTIVOS = ['nuevo', 'preparando', 'listo', 'en_camino'];
+const RESERVADO = (producto) => `COALESCE((SELECT SUM(pi.cantidad) FROM pedido_items pi
+  JOIN pedidos pe ON pe.id = pi.pedido_id
+  WHERE pi.producto_id = ${producto} AND pe.estado IN ('nuevo', 'preparando', 'listo', 'en_camino')), 0)`;
+
 // Todas las consultas reciben negocioId: cada negocio (y cada visitante de la demo) ve solo lo suyo.
 
 async function obtenerNegocio(negocioId) {
@@ -31,7 +37,7 @@ async function obtenerStock(negocioId) {
   const resultado = await pool.query(
     `SELECT p.id, p.nombre, p.categoria, p.precio_venta::float AS precio,
             p.precio_costo::float AS costo, p.margen::float AS margen, p.stock_minimo,
-            ${CALCULO_STOCK}::int AS stock
+            ${CALCULO_STOCK}::int AS stock, ${RESERVADO('p.id')}::int AS reservado
      FROM productos p
      LEFT JOIN movimientos m ON m.producto_id = p.id
      WHERE p.negocio_id = $1
@@ -133,6 +139,18 @@ class ErrorVenta extends Error {
 
 const redondear = (n) => Math.round(n * 100) / 100;
 
+// Cuántas unidades de cada producto están reservadas para pedidos en curso.
+async function reservasDe(cliente, ids) {
+  const resultado = await cliente.query(
+    `SELECT pi.producto_id, SUM(pi.cantidad)::int AS reservado
+     FROM pedido_items pi JOIN pedidos pe ON pe.id = pi.pedido_id
+     WHERE pi.producto_id = ANY($1::int[]) AND pe.estado = ANY($2::text[])
+     GROUP BY pi.producto_id`,
+    [ids, ESTADOS_ACTIVOS]
+  );
+  return new Map(resultado.rows.map((r) => [r.producto_id, r.reservado]));
+}
+
 // Registra una venta con varios productos y pagos. Todo pasa adentro de una transacción:
 // o se guarda todo junto, o no se guarda nada.
 async function registrarVentaCompleta(negocioId, items, pagos) {
@@ -157,13 +175,16 @@ async function registrarVentaCompleta(negocioId, items, pagos) {
       [ids]
     );
     const stockPorId = new Map(stocks.rows.map((s) => [s.producto_id, s.stock]));
+    const reservas = await reservasDe(cliente, ids);
 
     let total = 0;
     for (const item of items) {
       const producto = porId.get(item.productoId);
-      const disponible = stockPorId.get(item.productoId) || 0;
+      const reservado = reservas.get(item.productoId) || 0;
+      const disponible = (stockPorId.get(item.productoId) || 0) - reservado;
       if (item.cantidad > disponible) {
-        throw new ErrorVenta(409, `No hay stock suficiente de ${producto.nombre}: hay ${disponible}.`);
+        const aclaracion = reservado ? ` (y ${reservado} reservados para pedidos)` : '';
+        throw new ErrorVenta(409, `No hay stock suficiente de ${producto.nombre}: hay ${Math.max(disponible, 0)} disponibles${aclaracion}.`);
       }
       item.precio = producto.precio;
       item.nombre = producto.nombre;
@@ -209,11 +230,16 @@ async function registrarVentaCompleta(negocioId, items, pagos) {
 // Últimas ventas con sus productos y pagos (json_agg arma la lista adentro de cada venta).
 async function obtenerVentas(negocioId, limite) {
   const resultado = await pool.query(
-    `SELECT v.id, to_char(v.fecha, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha, v.total::float AS total,
-            (SELECT json_agg(json_build_object('nombre', p.nombre, 'cantidad', m.cantidad,
-                                               'precio', m.precio_unitario::float) ORDER BY m.id)
-             FROM movimientos m JOIN productos p ON p.id = m.producto_id
-             WHERE m.venta_id = v.id) AS items,
+    `SELECT v.id, to_char(v.fecha, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha, v.total::float AS total, v.pedido_id,
+            COALESCE(
+              (SELECT json_agg(json_build_object('nombre', p.nombre, 'cantidad', m.cantidad,
+                                                 'precio', m.precio_unitario::float) ORDER BY m.id)
+               FROM movimientos m JOIN productos p ON p.id = m.producto_id
+               WHERE m.venta_id = v.id),
+              (SELECT json_agg(json_build_object('nombre', p.nombre, 'cantidad', pi.cantidad,
+                                                 'precio', pi.precio::float) ORDER BY pi.id)
+               FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id
+               WHERE pi.pedido_id = v.pedido_id)) AS items,
             (SELECT json_agg(json_build_object('medio', vp.medio, 'monto', vp.monto::float) ORDER BY vp.id)
              FROM venta_pagos vp WHERE vp.venta_id = v.id) AS pagos
      FROM ventas v
@@ -504,6 +530,11 @@ async function saltarPedido(negocioId, proveedorId) {
 
 // Devuelve el id de la categoría "Mercadería" (si el negocio todavía no tiene categorías, le carga las de ejemplo).
 async function categoriaMercaderia(cliente, negocioId) {
+  return categoriaPorNombre(cliente, negocioId, 'Mercadería');
+}
+
+// Busca (o crea) una categoría de gasto por nombre. Si el negocio no tiene ninguna, primero le carga las de ejemplo.
+async function categoriaPorNombre(cliente, negocioId, nombre) {
   await cliente.query(
     `INSERT INTO categorias_gasto (negocio_id, nombre)
      SELECT $1, unnest($2::text[])
@@ -512,9 +543,9 @@ async function categoriaMercaderia(cliente, negocioId) {
     [negocioId, CATEGORIAS_INICIALES]
   );
   const resultado = await cliente.query(
-    `INSERT INTO categorias_gasto (negocio_id, nombre) VALUES ($1, 'Mercadería')
+    `INSERT INTO categorias_gasto (negocio_id, nombre) VALUES ($1, $2)
      ON CONFLICT (negocio_id, nombre) DO UPDATE SET nombre = EXCLUDED.nombre RETURNING id`,
-    [negocioId]
+    [negocioId, nombre]
   );
   return resultado.rows[0].id;
 }
@@ -858,6 +889,289 @@ async function recibirReposicion(negocioId, reclamoId) {
   }
 }
 
+// ---------- Pedidos de clientes y envíos ----------
+
+const FORMAS_ENTREGA = ['retiro', 'envio', 'correo'];
+
+// El orden de los estados según cómo se entrega (el que retira no pasa por "en camino").
+function pasosDe(entrega) {
+  return entrega === 'retiro'
+    ? ['nuevo', 'preparando', 'listo', 'entregado']
+    : ['nuevo', 'preparando', 'listo', 'en_camino', 'entregado'];
+}
+
+async function obtenerClientes(negocioId) {
+  const resultado = await pool.query(
+    `SELECT c.id, c.nombre, c.telefono, c.direccion, c.localidad,
+            (SELECT COUNT(*) FROM pedidos pe WHERE pe.cliente_id = c.id)::int AS pedidos
+     FROM clientes c WHERE c.negocio_id = $1 ORDER BY c.nombre`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+// Todos los pedidos en curso y los últimos 200 entregados o cancelados (para el historial).
+async function obtenerPedidos(negocioId) {
+  const resultado = await pool.query(
+    `SELECT pe.id, pe.estado, pe.entrega, to_char(pe.creado, 'YYYY-MM-DD"T"HH24:MI:SS') AS creado,
+            to_char(pe.fecha_entrega, 'YYYY-MM-DD') AS fecha_entrega, pe.horario,
+            pe.direccion, pe.localidad, pe.costo_envio::float AS costo_envio,
+            pe.correo, pe.seguimiento, pe.dias_estimados, pe.total::float AS total, pe.nota,
+            to_char(pe.entregado_el, 'YYYY-MM-DD') AS entregado_el,
+            to_char(pe.cancelado_el, 'YYYY-MM-DD') AS cancelado_el,
+            c.id AS cliente_id, c.nombre AS cliente, c.telefono,
+            (SELECT json_agg(json_build_object('producto_id', pi.producto_id, 'nombre', p.nombre,
+                                               'cantidad', pi.cantidad, 'precio', pi.precio::float) ORDER BY pi.id)
+             FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id
+             WHERE pi.pedido_id = pe.id) AS items,
+            (SELECT json_build_object('fecha', to_char(v.fecha, 'YYYY-MM-DD'),
+                                      'medio', (SELECT vp.medio FROM venta_pagos vp WHERE vp.venta_id = v.id LIMIT 1))
+             FROM ventas v WHERE v.pedido_id = pe.id) AS pago
+     FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id
+     WHERE pe.negocio_id = $1
+       AND (pe.estado = ANY($2::text[])
+            OR pe.id IN (SELECT id FROM pedidos
+                         WHERE negocio_id = $1 AND estado IN ('entregado', 'cancelado')
+                         ORDER BY COALESCE(entregado_el, cancelado_el) DESC LIMIT 200))
+     ORDER BY pe.fecha_entrega NULLS LAST, pe.id`,
+    [negocioId, ESTADOS_ACTIVOS]
+  );
+  return resultado.rows;
+}
+
+// Cobrar un pedido = registrar una venta vinculada al pedido (así entra en Caja y Balance el día que se cobra).
+async function registrarCobroPedido(cliente, negocioId, pedidoId, total, medio) {
+  const venta = await cliente.query(
+    'INSERT INTO ventas (negocio_id, total, pedido_id) VALUES ($1, $2, $3) RETURNING id',
+    [negocioId, total, pedidoId]
+  );
+  await cliente.query(
+    'INSERT INTO venta_pagos (venta_id, medio, monto) VALUES ($1, $2, $3)',
+    [venta.rows[0].id, medio, total]
+  );
+  return venta.rows[0].id;
+}
+
+async function crearPedido(negocioId, datos) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+
+    // El cliente: si ya existe se actualizan sus datos de contacto; si no, se crea.
+    let clienteId = datos.clienteId;
+    if (clienteId) {
+      const existente = await cliente.query(
+        `UPDATE clientes SET telefono = COALESCE($3, telefono), direccion = COALESCE($4, direccion),
+                localidad = COALESCE($5, localidad)
+         WHERE id = $1 AND negocio_id = $2 RETURNING id`,
+        [clienteId, negocioId, datos.cliente.telefono, datos.direccion, datos.localidad]
+      );
+      if (existente.rowCount === 0) throw new ErrorVenta(404, 'Ese cliente no existe.');
+    } else {
+      const nuevo = await cliente.query(
+        `INSERT INTO clientes (negocio_id, nombre, telefono, direccion, localidad)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        [negocioId, datos.cliente.nombre, datos.cliente.telefono, datos.direccion, datos.localidad]
+      );
+      clienteId = nuevo.rows[0].id;
+    }
+
+    // Productos bloqueados mientras se arma el pedido, para que nadie venda lo mismo al mismo tiempo.
+    const ids = datos.items.map((item) => item.productoId);
+    const productos = await cliente.query(
+      `SELECT id, nombre, precio_venta::float AS precio
+       FROM productos WHERE negocio_id = $1 AND id = ANY($2::int[]) FOR UPDATE`,
+      [negocioId, ids]
+    );
+    if (productos.rowCount !== ids.length) throw new ErrorVenta(404, 'Alguno de los productos ya no existe.');
+    const porId = new Map(productos.rows.map((p) => [p.id, p]));
+    const stocks = await cliente.query(
+      `SELECT producto_id, COALESCE(SUM(CASE WHEN tipo = 'venta' THEN -cantidad ELSE cantidad END), 0)::int AS stock
+       FROM movimientos WHERE producto_id = ANY($1::int[]) GROUP BY producto_id`,
+      [ids]
+    );
+    const stockPorId = new Map(stocks.rows.map((r) => [r.producto_id, r.stock]));
+    const reservas = await reservasDe(cliente, ids);
+
+    let total = datos.costoEnvio;
+    for (const item of datos.items) {
+      const producto = porId.get(item.productoId);
+      const disponible = (stockPorId.get(item.productoId) || 0) - (reservas.get(item.productoId) || 0);
+      if (item.cantidad > disponible) {
+        throw new ErrorVenta(409, `No hay stock suficiente de ${producto.nombre}: hay ${Math.max(disponible, 0)} disponibles.`);
+      }
+      item.precio = producto.precio;
+      total += item.cantidad * producto.precio;
+    }
+    total = redondear(total);
+
+    const pedido = await cliente.query(
+      `INSERT INTO pedidos (negocio_id, cliente_id, entrega, fecha_entrega, horario, direccion, localidad,
+                            costo_envio, correo, dias_estimados, total, nota)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+      [negocioId, clienteId, datos.entrega, datos.fechaEntrega, datos.horario, datos.direccion, datos.localidad,
+        datos.costoEnvio, datos.correo, datos.diasEstimados, total, datos.nota]
+    );
+    const pedidoId = pedido.rows[0].id;
+    for (const item of datos.items) {
+      await cliente.query(
+        'INSERT INTO pedido_items (pedido_id, producto_id, cantidad, precio) VALUES ($1, $2, $3, $4)',
+        [pedidoId, item.productoId, item.cantidad, item.precio]
+      );
+    }
+    if (datos.pagado) await registrarCobroPedido(cliente, negocioId, pedidoId, total, datos.medio);
+
+    await cliente.query('COMMIT');
+    return { id: pedidoId, total };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Trae un pedido bloqueado (para cambiarlo sin que otro lo cambie al mismo tiempo) y si ya está cobrado.
+async function pedidoParaCambiar(cliente, negocioId, pedidoId) {
+  const resultado = await cliente.query(
+    `SELECT pe.id, pe.estado, pe.entrega, pe.total::float AS total, pe.seguimiento, c.nombre AS cliente,
+            EXISTS (SELECT 1 FROM ventas v WHERE v.pedido_id = pe.id) AS pagado,
+            (SELECT v.id FROM ventas v WHERE v.pedido_id = pe.id) AS venta_id
+     FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id
+     WHERE pe.id = $1 AND pe.negocio_id = $2 FOR UPDATE OF pe`,
+    [pedidoId, negocioId]
+  );
+  const pedido = resultado.rows[0];
+  if (!pedido) throw new ErrorVenta(404, 'Ese pedido no existe.');
+  if (!ESTADOS_ACTIVOS.includes(pedido.estado)) {
+    throw new ErrorVenta(409, `El pedido #${pedido.id} ya está ${pedido.estado === 'entregado' ? 'entregado' : 'cancelado'}.`);
+  }
+  return pedido;
+}
+
+// Avanza un paso (nuevo → preparando → listo → en camino). La entrega se hace con entregarPedido.
+async function avanzarPedido(negocioId, pedidoId) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const pedido = await pedidoParaCambiar(cliente, negocioId, pedidoId);
+    const pasos = pasosDe(pedido.entrega);
+    const siguiente = pasos[pasos.indexOf(pedido.estado) + 1];
+    if (siguiente === 'entregado') throw new ErrorVenta(400, 'Para terminarlo, usá "Entregar".');
+    if (siguiente === 'en_camino' && pedido.entrega === 'correo' && !pedido.seguimiento) {
+      throw new ErrorVenta(400, 'Antes de despacharlo, cargá el código de seguimiento del correo.');
+    }
+    await cliente.query('UPDATE pedidos SET estado = $1 WHERE id = $2', [siguiente, pedidoId]);
+    await cliente.query('COMMIT');
+    return siguiente;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+async function cobrarPedido(negocioId, pedidoId, medio) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const pedido = await pedidoParaCambiar(cliente, negocioId, pedidoId);
+    if (pedido.pagado) throw new ErrorVenta(409, `El pedido #${pedidoId} ya está cobrado.`);
+    await registrarCobroPedido(cliente, negocioId, pedidoId, pedido.total, medio);
+    await cliente.query('COMMIT');
+    return pedido;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Entregado: si no estaba cobrado se cobra ahora, y los productos salen del stock (como una venta).
+async function entregarPedido(negocioId, pedidoId, medio) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const pedido = await pedidoParaCambiar(cliente, negocioId, pedidoId);
+    let ventaId = pedido.venta_id;
+    if (!pedido.pagado) {
+      if (!medio) throw new ErrorVenta(400, 'El pedido no está cobrado: elegí con qué paga el cliente.');
+      ventaId = await registrarCobroPedido(cliente, negocioId, pedidoId, pedido.total, medio);
+    }
+
+    const items = await cliente.query(
+      `SELECT pi.producto_id, pi.cantidad, pi.precio, p.nombre,
+              (SELECT COALESCE(SUM(CASE WHEN m.tipo = 'venta' THEN -m.cantidad ELSE m.cantidad END), 0)
+               FROM movimientos m WHERE m.producto_id = pi.producto_id)::int AS stock
+       FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id
+       WHERE pi.pedido_id = $1`,
+      [pedidoId]
+    );
+    for (const item of items.rows) {
+      if (item.cantidad > item.stock) {
+        throw new ErrorVenta(409, `No alcanza el stock de ${item.nombre}: hay ${item.stock} y el pedido lleva ${item.cantidad}.`);
+      }
+      await cliente.query(
+        `INSERT INTO movimientos (producto_id, tipo, cantidad, nota, venta_id, pedido_id, precio_unitario)
+         VALUES ($1, 'venta', $2, $3, $4, $5, $6)`,
+        [item.producto_id, item.cantidad, `Pedido #${pedidoId} · ${pedido.cliente}`, ventaId, pedidoId, item.precio]
+      );
+    }
+    await cliente.query(
+      "UPDATE pedidos SET estado = 'entregado', entregado_el = NOW() WHERE id = $1",
+      [pedidoId]
+    );
+    await cliente.query('COMMIT');
+    return { ...pedido, cobradoAhora: !pedido.pagado };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Cancelar libera la reserva. Si ya estaba cobrado, la devolución al cliente se registra como gasto.
+async function cancelarPedido(negocioId, pedidoId, medioDevolucion) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const pedido = await pedidoParaCambiar(cliente, negocioId, pedidoId);
+    if (pedido.pagado) {
+      if (!medioDevolucion) throw new ErrorVenta(400, 'El pedido estaba cobrado: elegí cómo le devolviste la plata.');
+      const categoriaId = await categoriaPorNombre(cliente, negocioId, 'Devoluciones a clientes');
+      await cliente.query(
+        `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [negocioId, categoriaId, `Devolución pedido #${pedidoId} · ${pedido.cliente}`.slice(0, 120), medioDevolucion, pedido.total]
+      );
+    }
+    await cliente.query(
+      "UPDATE pedidos SET estado = 'cancelado', cancelado_el = NOW() WHERE id = $1",
+      [pedidoId]
+    );
+    await cliente.query('COMMIT');
+    return pedido;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Datos del correo (empresa, código de seguimiento y cuánto tarda).
+async function guardarEnvioPedido(negocioId, pedidoId, { correo, seguimiento, diasEstimados }) {
+  const resultado = await pool.query(
+    `UPDATE pedidos SET correo = $3, seguimiento = $4, dias_estimados = $5
+     WHERE id = $1 AND negocio_id = $2 AND estado = ANY($6::text[])`,
+    [pedidoId, negocioId, correo, seguimiento, diasEstimados, ESTADOS_ACTIVOS]
+  );
+  if (resultado.rowCount === 0) throw new ErrorVenta(404, 'Ese pedido no existe o ya se cerró.');
+}
+
 // ---------- Demo pública ----------
 
 // Productos de la vinoteca de ejemplo: [nombre, categoría, costo, precio, mínimo, stock inicial]
@@ -1044,6 +1358,77 @@ async function crearNegocioDemo() {
         [productos[indice].id, reclamo.rows[0].fecha, `Reclamo #${reclamo.rows[0].id} a ${nombreProveedor}: llegó roto`, reclamo.rows[0].id]
       );
     }
+    // Clientes y pedidos: algunos en curso (en distintos estados), dos entregados y uno cancelado.
+    const CLIENTES_DEMO = [
+      ['Juan Pérez', '249 455-1020', 'Av. Santamarina 820', 'Tandil'],
+      ['Ana Gómez', '2281 43-5566', 'Belgrano 455', 'Azul'],
+      ['Lucía Ruiz', '249 461-7788', null, 'Tandil'],
+      ['Marcos Díaz', '249 430-2211', null, 'Tandil'],
+      ['Sofía Lima', '223 512-3344', 'Güemes 2900', 'Mar del Plata'],
+      ['Carla Benítez', '249 448-9900', 'Pinto 1150', 'Tandil'],
+    ];
+    const clientesDemo = [];
+    for (const [nombre, telefono, direccion, localidad] of CLIENTES_DEMO) {
+      const nuevo = await cliente.query(
+        `INSERT INTO clientes (negocio_id, nombre, telefono, direccion, localidad, creado)
+         VALUES ($1, $2, $3, $4, $5, NOW() - interval '20 days') RETURNING id`,
+        [negocioId, nombre, telefono, direccion, localidad]
+      );
+      clientesDemo.push({ id: nuevo.rows[0].id, nombre, direccion, localidad });
+    }
+    const PEDIDOS_DEMO = [
+      // cliente, estado, entrega, creado hace, entrega en (días), horario, [[producto, cantidad]], envío,
+      // [medio, cobrado hace] o null, [correo, seguimiento, demora] o null, cerrado hace
+      [4, 'en_camino', 'correo', '3 days', null, null, [[3, 2]], 6500, ['mercadopago', '3 days'], ['Andreani', 'AR-48213-0', '3 a 5 días hábiles'], null],
+      [3, 'listo', 'retiro', '1 day 3 hours', 1, 'después de las 18', [[1, 3]], 0, null, null, null],
+      [2, 'preparando', 'retiro', '5 hours', 0, '18 h', [[7, 1]], 0, ['mercadopago', '5 hours'], null, null],
+      [0, 'nuevo', 'envio', '2 hours', 0, 'a la tarde', [[0, 2], [6, 1]], 0, null, null, null],
+      [1, 'nuevo', 'correo', '1 hour', null, null, [[2, 6]], 7800, ['transferencia', '1 hour'], ['Correo Argentino', null, '4 a 6 días hábiles'], null],
+      [5, 'entregado', 'envio', '6 days', -5, null, [[0, 2]], 0, ['efectivo', '5 days 2 hours'], null, '5 days 2 hours'],
+      [0, 'entregado', 'retiro', '9 days', -8, null, [[5, 1], [0, 1]], 0, ['transferencia', '9 days'], null, '8 days 4 hours'],
+      [2, 'cancelado', 'retiro', '4 days', -3, null, [[6, 2]], 0, null, null, '3 days'],
+    ];
+    for (const [c, estadoPedido, entrega, creado, enDias, horario, items, envio, cobro, correo, cerrado] of PEDIDOS_DEMO) {
+      const datosCliente = clientesDemo[c];
+      const total = items.reduce((suma, [indice, cantidad]) => suma + cantidad * productos[indice].precio, envio);
+      const pedido = await cliente.query(
+        `INSERT INTO pedidos (negocio_id, cliente_id, estado, entrega, creado, fecha_entrega, horario, direccion, localidad,
+                              costo_envio, correo, seguimiento, dias_estimados, total, entregado_el, cancelado_el)
+         VALUES ($1, $2, $3, $4, NOW() - $5::interval,
+                 CASE WHEN $6::int IS NULL THEN NULL ELSE CURRENT_DATE + $6::int END, $7, $8, $9, $10, $11, $12, $13, $14,
+                 NOW() - $15::interval, NOW() - $16::interval)
+         RETURNING id`,
+        [negocioId, datosCliente.id, estadoPedido, entrega, creado, enDias, horario,
+          entrega === 'retiro' ? null : datosCliente.direccion, entrega === 'retiro' ? null : datosCliente.localidad,
+          envio, correo?.[0] ?? null, correo?.[1] ?? null, correo?.[2] ?? null, total,
+          estadoPedido === 'entregado' ? cerrado : null, estadoPedido === 'cancelado' ? cerrado : null]
+      );
+      const pedidoId = pedido.rows[0].id;
+      for (const [indice, cantidad] of items) {
+        await cliente.query(
+          'INSERT INTO pedido_items (pedido_id, producto_id, cantidad, precio) VALUES ($1, $2, $3, $4)',
+          [pedidoId, productos[indice].id, cantidad, productos[indice].precio]
+        );
+      }
+      if (cobro) {
+        const venta = await cliente.query(
+          `INSERT INTO ventas (negocio_id, total, pedido_id, fecha) VALUES ($1, $2, $3, NOW() - $4::interval) RETURNING id`,
+          [negocioId, total, pedidoId, cobro[1]]
+        );
+        await cliente.query('INSERT INTO venta_pagos (venta_id, medio, monto) VALUES ($1, $2, $3)', [venta.rows[0].id, cobro[0], total]);
+        if (estadoPedido === 'entregado') {
+          for (const [indice, cantidad] of items) {
+            await cliente.query(
+              `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, venta_id, pedido_id, precio_unitario)
+               VALUES ($1, 'venta', $2, NOW() - $3::interval, $4, $5, $6, $7)`,
+              [productos[indice].id, cantidad, cerrado, `Pedido #${pedidoId} · ${datosCliente.nombre}`,
+                venta.rows[0].id, pedidoId, productos[indice].precio]
+            );
+          }
+        }
+      }
+    }
+
     // Los tintos de la demo mantienen su margen: si cambia el costo, el precio se actualiza solo.
     await cliente.query(
       `UPDATE productos SET margen = ROUND((precio_venta / precio_costo - 1) * 100)
@@ -1084,6 +1469,8 @@ async function borrarNegocioDemo(negocioId) {
         [negocioId]
       );
       await cliente.query('DELETE FROM ventas WHERE negocio_id = $1', [negocioId]); // los pagos se borran solos (CASCADE)
+      await cliente.query('DELETE FROM pedidos WHERE negocio_id = $1', [negocioId]); // los productos del pedido, también
+      await cliente.query('DELETE FROM clientes WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM gastos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM reclamos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM compras WHERE negocio_id = $1', [negocioId]);
@@ -1121,5 +1508,7 @@ module.exports = {
   FRECUENCIAS, obtenerProveedores, guardarProveedor, saltarPedido,
   registrarCompra, pagarCompra, obtenerComprasPendientes, obtenerCompromisos, obtenerUltimosCostos,
   MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
+  FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
+  entregarPedido, cancelarPedido, guardarEnvioPedido,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

@@ -31,6 +31,11 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg>
           Ventas
         </a>
+        <a href="#pedidos" data-vista="pedidos">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/></svg>
+          Pedidos
+          <span class="contador" id="contador-pedidos" hidden></span>
+        </a>
         <a href="#caja" data-vista="caja">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h3"/></svg>
           Caja
@@ -185,6 +190,42 @@
             <p class="total-medios" id="total-medios-hoy"></p>
           </section>
         </div>
+      </section>
+
+      <!-- PEDIDOS -->
+      <section class="vista" id="vista-pedidos" hidden>
+        <section class="panel para-hoy">
+          <div class="panel-cabecera">
+            <h2>Para hoy</h2>
+            <div class="botones-cabecera">
+              <button class="btn btn-claro btn-chico" data-abrir="dialogo-reparto">Hoja de reparto</button>
+              <button class="btn btn-vino btn-chico" data-abrir="dialogo-pedido">Nuevo pedido</button>
+            </div>
+          </div>
+          <ul class="lista" id="lista-hoy"></ul>
+        </section>
+
+        <div class="tablero" id="tablero" aria-label="Pedidos en curso por estado"></div>
+
+        <section class="panel panel-tabla">
+          <div class="panel-cabecera">
+            <h2>Historial</h2>
+            <span class="panel-nota" id="conteo-historial"></span>
+          </div>
+          <div class="pestanas" role="tablist" aria-label="Pedidos cerrados">
+            <button role="tab" data-historial="todos" aria-selected="true">Todos</button>
+            <button role="tab" data-historial="entregado" aria-selected="false">Entregados</button>
+            <button role="tab" data-historial="cancelado" aria-selected="false">Cancelados</button>
+          </div>
+          <div class="tabla-desplazable">
+            <table class="tabla">
+              <thead>
+                <tr><th>Pedido</th><th>Cliente</th><th>Productos</th><th>Entrega</th><th>Estado</th><th class="num">Total</th></tr>
+              </thead>
+              <tbody id="tabla-historial"></tbody>
+            </table>
+          </div>
+        </section>
       </section>
 
       <!-- CAJA -->
@@ -709,6 +750,160 @@
         <button type="submit" class="btn btn-vino">Registrar reclamo</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="dialogo dialogo-ancho" id="dialogo-pedido" aria-labelledby="titulo-pedido">
+    <form id="form-pedido">
+      <h2 id="titulo-pedido">Nuevo pedido</h2>
+      <div class="dos-columnas">
+        <div>
+          <label for="pedido-cliente">Cliente</label>
+          <input type="text" id="pedido-cliente" list="lista-clientes" maxlength="100" required placeholder="Nombre y apellido" autocomplete="off">
+          <datalist id="lista-clientes"></datalist>
+        </div>
+        <div>
+          <label for="pedido-telefono">Teléfono</label>
+          <input type="tel" id="pedido-telefono" maxlength="40" placeholder="249 455-1020">
+        </div>
+      </div>
+      <p class="ayuda-campo" id="pedido-cliente-ayuda"></p>
+
+      <div class="agregar-item">
+        <div>
+          <label for="pedido-producto">Producto</label>
+          <select id="pedido-producto"></select>
+        </div>
+        <div>
+          <label for="pedido-cantidad">Cantidad</label>
+          <input type="number" id="pedido-cantidad" min="1" step="1" value="1">
+        </div>
+        <button type="button" class="btn btn-claro" id="btn-agregar-pedido">Agregar</button>
+      </div>
+      <div class="carrito">
+        <p class="carrito-vacio" id="pedido-vacio">Agregá los productos del pedido. Quedan reservados hasta que se entregue.</p>
+        <ul class="carrito-lista" id="pedido-items"></ul>
+        <div class="carrito-total">
+          <span id="pedido-total-detalle">Total</span>
+          <strong id="pedido-total">$ 0</strong>
+        </div>
+      </div>
+
+      <fieldset class="opciones-entrega">
+        <legend>Cómo se entrega</legend>
+        <label class="opcion"><input type="radio" name="entrega" value="retiro" checked><span><strong>Retira</strong><span class="sub">En el local</span></span></label>
+        <label class="opcion"><input type="radio" name="entrega" value="envio"><span><strong>Envío</strong><span class="sub">En la ciudad</span></span></label>
+        <label class="opcion"><input type="radio" name="entrega" value="correo"><span><strong>Correo</strong><span class="sub">Fuera de la ciudad</span></span></label>
+      </fieldset>
+
+      <div class="dos-columnas" id="bloque-fecha">
+        <div>
+          <label for="pedido-fecha">Para el día</label>
+          <input type="date" id="pedido-fecha">
+        </div>
+        <div>
+          <label for="pedido-horario">Horario (opcional)</label>
+          <input type="text" id="pedido-horario" maxlength="40" placeholder="Ej: después de las 18">
+        </div>
+      </div>
+      <div class="dos-columnas" id="bloque-direccion" hidden>
+        <div>
+          <label for="pedido-direccion">Dirección</label>
+          <input type="text" id="pedido-direccion" maxlength="150" placeholder="Calle y número, piso">
+        </div>
+        <div>
+          <label for="pedido-localidad">Localidad</label>
+          <input type="text" id="pedido-localidad" maxlength="80" placeholder="Tandil">
+        </div>
+      </div>
+      <div class="dos-columnas" id="bloque-correo" hidden>
+        <div>
+          <label for="pedido-correo">Correo</label>
+          <select id="pedido-correo">
+            <option>Andreani</option>
+            <option>Correo Argentino</option>
+            <option>OCA</option>
+            <option>Otro</option>
+          </select>
+        </div>
+        <div>
+          <label for="pedido-dias">Tarda en llegar</label>
+          <input type="text" id="pedido-dias" maxlength="30" placeholder="Ej: 3 a 5 días hábiles">
+        </div>
+      </div>
+      <div id="bloque-envio" hidden>
+        <label for="pedido-envio">Costo de envío</label>
+        <input type="number" id="pedido-envio" min="0" step="0.01" value="0">
+        <p class="ayuda-campo">Dejalo en 0 si el envío es gratis.</p>
+      </div>
+
+      <div class="pago-compra">
+        <label class="casilla"><input type="checkbox" id="pedido-pagado"> Ya pagó</label>
+        <select id="pedido-medio" aria-label="Con qué pagó"></select>
+        <p class="ayuda-campo" id="pedido-pago-ayuda"></p>
+      </div>
+      <label for="pedido-nota">Nota (opcional)</label>
+      <input type="text" id="pedido-nota" maxlength="300" placeholder="Ej: es para regalo, envolver">
+
+      <p class="dialogo-error" role="alert"></p>
+      <div class="dialogo-botones">
+        <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>
+        <button type="submit" class="btn btn-vino">Crear pedido</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialogo dialogo-ancho" id="dialogo-detalle-pedido" aria-labelledby="titulo-detalle-pedido">
+    <div class="detalle-pedido">
+      <div class="detalle-cabecera">
+        <h2 id="titulo-detalle-pedido">Pedido</h2>
+        <span class="estado-pedido" id="detalle-estado"></span>
+      </div>
+      <div id="detalle-cuerpo"></div>
+      <div class="detalle-envio" id="detalle-envio" hidden>
+        <div class="tres-columnas">
+          <div>
+            <label for="envio-correo">Correo</label>
+            <input type="text" id="envio-correo" maxlength="40">
+          </div>
+          <div>
+            <label for="envio-seguimiento">Código de seguimiento</label>
+            <input type="text" id="envio-seguimiento" maxlength="60">
+          </div>
+          <div>
+            <label for="envio-dias">Tarda en llegar</label>
+            <input type="text" id="envio-dias" maxlength="30">
+          </div>
+        </div>
+        <button type="button" class="btn btn-claro btn-chico" id="btn-guardar-envio">Guardar datos del envío</button>
+      </div>
+      <div class="detalle-cobro" id="detalle-cobro" hidden>
+        <label for="detalle-medio" id="detalle-medio-etiqueta">Con qué paga</label>
+        <div class="fila-cobro">
+          <select id="detalle-medio"></select>
+          <button type="button" class="btn btn-claro" id="btn-cobrar-pedido">Cobrar ahora</button>
+        </div>
+      </div>
+      <p class="dialogo-error" role="alert"></p>
+      <div class="dialogo-botones detalle-botones">
+        <button type="button" class="btn-texto btn-cancelar-pedido" id="btn-cancelar-pedido">Cancelar pedido</button>
+        <span class="espacio"></span>
+        <a class="btn btn-claro" id="detalle-whatsapp" target="_blank" rel="noopener">WhatsApp</a>
+        <button type="button" class="btn btn-vino" id="btn-avanzar-pedido"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="dialogo dialogo-ancho" id="dialogo-reparto" aria-labelledby="titulo-reparto">
+    <div>
+      <h2 id="titulo-reparto">Hoja de reparto</h2>
+      <p class="panel-texto" id="reparto-fecha"></p>
+      <ol class="reparto" id="lista-reparto"></ol>
+      <p class="dialogo-error" role="alert"></p>
+      <div class="dialogo-botones">
+        <button type="button" class="btn btn-claro" data-cerrar>Cerrar</button>
+        <button type="button" class="btn btn-vino" id="btn-imprimir-reparto">Imprimir</button>
+      </div>
+    </div>
   </dialog>
 
   <div class="aviso" id="aviso" role="status" aria-live="polite"></div>

@@ -968,6 +968,164 @@ button, input, select { font: inherit; color: inherit; }
 .cambio-costo.es-suba { color: #8a6a24; }
 .cambio-costo.es-baja { color: var(--botella); }
 
+/* ---------- Pedidos ---------- */
+
+.para-hoy { margin-bottom: 1.25rem; }
+.fila-hoy { cursor: pointer; }
+.fila-hoy:hover .item-texto strong { text-decoration: underline; }
+.etiqueta-hoy {
+  flex-shrink: 0;
+  min-width: 5.5rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  background: #f8efdc;
+  color: #6b5220;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: center;
+}
+.etiqueta-hoy.es-atrasado { background: var(--vino-suave); color: var(--vino); }
+
+/* Tablero: una columna por estado, cada pedido es una tarjeta. */
+.tablero {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.25rem;
+}
+.columna-tablero {
+  min-width: 0;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: #ebe3e4;
+}
+.columna-tablero h3 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0.15rem 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.columna-tablero h3 span { color: var(--apagado); font-weight: 500; }
+.columna-vacia { margin: 0.25rem; color: var(--apagado); text-align: center; }
+.tarjeta-pedido {
+  margin-bottom: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid var(--linea);
+  border-radius: 10px;
+  background: var(--superficie);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.tarjeta-pedido:hover { border-color: #cdbcbf; }
+.tarjeta-pedido.es-hoy { border-left: 3px solid var(--laton); border-radius: 0 10px 10px 0; }
+.tarjeta-cabecera { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.tarjeta-cabecera strong { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fecha-tarjeta { flex-shrink: 0; color: #8a6a24; font-size: 0.75rem; font-weight: 600; }
+.fecha-tarjeta.es-atrasado { color: var(--vino); }
+.tarjeta-items, .tarjeta-entrega { margin: 0.3rem 0 0; line-height: 1.35; }
+.tarjeta-items {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tarjeta-entrega { color: var(--apagado); font-size: 0.78rem; overflow-wrap: anywhere; }
+.tarjeta-pie {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+  font-variant-numeric: tabular-nums;
+}
+.tarjeta-botones { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.6rem; }
+.fila-hoy .tarjeta-botones { margin-top: 0; }
+.tarjeta-botones .btn-chico { flex: 1; }
+.fila-hoy .tarjeta-botones .btn-chico { flex: none; }
+.btn-icono {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: var(--superficie);
+  color: var(--botella);
+}
+.btn-icono:hover { border-color: var(--botella); background: var(--botella-suave); }
+
+.chip-pago {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chip-pago.es-pagado { background: var(--botella-suave); color: var(--botella); }
+.chip-pago.es-pendiente { background: #f8efdc; color: #6b5220; }
+
+.estado-pedido {
+  display: inline-block;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: #efe7e8;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.estado-entregado, .estado-listo { background: var(--botella-suave); color: var(--botella); }
+.estado-cancelado { background: #ece8e4; color: var(--apagado); }
+.estado-en_camino { background: #e3e8f2; color: #34476b; }
+.estado-nuevo, .estado-preparando { background: #f8efdc; color: #6b5220; }
+.fila-clic { cursor: pointer; }
+.fila-clic:hover td { background: #faf6f6; }
+.texto-reservado { color: #8a6a24; font-weight: 600; }
+.texto-pendiente { color: #8a6a24; font-weight: 600; }
+
+/* Ventana de nuevo pedido */
+#form-pedido .agregar-item { margin-top: 0.9rem; }
+.opciones-entrega { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin: 1rem 0 0; padding: 0; border: none; }
+.opciones-entrega legend { margin-bottom: 0.4rem; font-size: 0.85rem; font-weight: 500; }
+
+/* Detalle de un pedido */
+.detalle-cabecera { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+.detalle-cabecera h2 { margin: 0; }
+.datos-pedido { display: grid; gap: 0.55rem; margin: 0 0 1rem; }
+.datos-pedido > div { display: grid; grid-template-columns: 5.5rem 1fr; gap: 0.75rem; }
+.datos-pedido dt { color: var(--apagado); }
+.datos-pedido dd { margin: 0; }
+.lineas-pedido { margin: 0 0 0.5rem; padding: 0.5rem 0.9rem; border: 1px solid var(--linea); border-radius: 10px; list-style: none; }
+.lineas-pedido li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.3rem 0; font-variant-numeric: tabular-nums; }
+.lineas-pedido .total-pedido { margin-top: 0.25rem; padding-top: 0.5rem; border-top: 1px dashed var(--apagado); }
+.lineas-pedido .total-pedido strong { font-family: var(--fuente-titulos); font-size: 1.3rem; }
+.detalle-envio, .detalle-cobro { margin-top: 1rem; padding: 0.75rem 0.9rem; border-radius: 10px; background: #fbf7f7; }
+.detalle-envio .btn { margin-top: 0.6rem; }
+.dialogo .detalle-envio label, .dialogo .detalle-cobro label { margin-top: 0; }
+.fila-cobro { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; }
+.fila-cobro .btn { height: 42px; }
+.detalle-botones { align-items: center; }
+.detalle-botones .espacio { flex: 1; }
+.detalle-botones a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+.btn-cancelar-pedido { color: var(--apagado); text-align: left; }
+.btn-cancelar-pedido[data-confirmar="si"] { color: var(--vino); }
+
+/* Hoja de reparto */
+.reparto { margin: 0; padding-left: 1.4rem; }
+.reparto li { padding: 0.7rem 0; border-bottom: 1px solid var(--linea); }
+.reparto-direccion { font-size: 1rem; }
+.reparto-cobro { margin-top: 0.25rem; color: var(--botella); font-weight: 600; }
+.reparto-cobro.es-cobrar { color: var(--vino); }
+
+/* Al imprimir la hoja de reparto, se imprime solo esa ventana. */
+@media print {
+  body:has(#dialogo-reparto[open]) > *:not(#dialogo-reparto) { display: none !important; }
+  #dialogo-reparto { position: static; width: 100%; max-width: none; padding: 0; border: none; }
+  #dialogo-reparto .dialogo-botones { display: none; }
+  #dialogo-reparto::backdrop { display: none; }
+}
+
 /* ---------- Balance ---------- */
 
 .selector-mes {
@@ -1040,6 +1198,7 @@ button, input, select { font: inherit; color: inherit; }
 
 @media (max-width: 1100px) {
   .grilla-resumen, .grilla-ventas, .grilla-caja, .grilla-balance { grid-template-columns: 1fr; }
+  .tablero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .alerta-plata { grid-template-columns: 1fr; }
   .indicadores.indicadores-3 { grid-template-columns: 1fr; }
   .indicadores-3 .indicador + .indicador { border-left: none; border-top: 1px solid var(--linea); }
@@ -1081,6 +1240,11 @@ button, input, select { font: inherit; color: inherit; }
   .vuelto { grid-template-columns: 1fr; }
   .billetes { grid-template-columns: 1fr; }
   .tres-columnas { grid-template-columns: 1fr 1fr; }
+  .tablero { grid-template-columns: 1fr; }
+  .fila-hoy { flex-wrap: wrap; }
+  .fila-hoy .item-texto { flex-basis: calc(100% - 7rem); }
+  .opciones-entrega { grid-template-columns: 1fr; }
+  .detalle-botones { flex-wrap: wrap; }
   .tres-columnas > div:last-child { grid-column: 1 / -1; }
   .alerta-plata { grid-template-columns: 1fr; gap: 0.9rem; }
   .alerta-fila { grid-template-columns: 7.5rem 1fr 5.5rem; }

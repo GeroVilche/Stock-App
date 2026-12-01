@@ -11,6 +11,8 @@ const {
   FRECUENCIAS, obtenerProveedores, guardarProveedor, saltarPedido,
   registrarCompra, pagarCompra, obtenerComprasPendientes, obtenerCompromisos, obtenerUltimosCostos,
   MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
+  FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
+  entregarPedido, cancelarPedido, guardarEnvioPedido,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -547,6 +549,121 @@ app.post('/reclamos', rutaConValidacion('No se pudo registrar el reclamo', async
 app.post('/reclamos/:id/reposicion', rutaConValidacion('No se pudo registrar la reposición', async (req, res) => {
   const reclamo = await recibirReposicion(req.negocioId, Number.parseInt(req.params.id, 10) || 0);
   res.json({ mensaje: `Reposición registrada: volvieron ${reclamo.cantidad} ${reclamo.producto} al stock` });
+}));
+
+// ---------- Pedidos de clientes y envíos ----------
+
+// Texto opcional: recortado y, si queda vacío, null.
+const textoOpcional = (valor, largo) => String(valor ?? '').trim().slice(0, largo) || null;
+
+function leerPedido(cuerpo) {
+  const clienteId = cuerpo.clienteId ? Number(cuerpo.clienteId) : null;
+  const nombre = String(cuerpo.cliente?.nombre || '').trim();
+  const telefono = textoOpcional(cuerpo.cliente?.telefono, 40);
+  const entrega = cuerpo.entrega;
+  const itemsRecibidos = Array.isArray(cuerpo.items) ? cuerpo.items : [];
+  const fechaEntrega = FECHA_VALIDA.test(cuerpo.fechaEntrega || '') ? cuerpo.fechaEntrega : null;
+  const costoEnvio = entrega === 'retiro' ? 0 : Math.round(Number(cuerpo.costoEnvio || 0) * 100) / 100;
+  const pagado = cuerpo.pagado === true;
+  const medio = cuerpo.medio;
+
+  if (clienteId !== null && !Number.isInteger(clienteId)) return { error: 'Ese cliente no existe.' };
+  if (!clienteId && (nombre.length < 2 || nombre.length > 100)) return { error: 'Escribí el nombre del cliente.' };
+  if (!FORMAS_ENTREGA.includes(entrega)) return { error: 'Elegí cómo se entrega el pedido.' };
+  if (itemsRecibidos.length < 1 || itemsRecibidos.length > 50) return { error: 'Agregá al menos un producto al pedido.' };
+  if (!(costoEnvio >= 0)) return { error: 'El costo de envío tiene que ser un número de 0 o más.' };
+  if (entrega !== 'retiro' && !String(cuerpo.direccion || '').trim()) return { error: 'Para enviarlo, cargá la dirección.' };
+  if (entrega === 'correo' && !String(cuerpo.localidad || '').trim()) return { error: 'Para mandarlo por correo, cargá la localidad.' };
+  // Por correo (fuera de la ciudad) se cobra todo antes de despachar, y no en efectivo.
+  if (entrega === 'correo' && !pagado) return { error: 'Los envíos por correo se cobran completos antes de despacharlos.' };
+  if (entrega === 'correo' && medio === 'efectivo') return { error: 'Un envío por correo no se puede cobrar en efectivo.' };
+  if (pagado && !MEDIOS_PAGO.includes(medio)) return { error: 'Elegí con qué pagó el cliente.' };
+
+  const porProducto = new Map();
+  for (const item of itemsRecibidos) {
+    const productoId = Number(item.productoId);
+    const cantidad = Number(item.cantidad);
+    if (!datosValidos(productoId, cantidad) || cantidad > 10000) {
+      return { error: 'Cada producto necesita una cantidad entera mayor a 0.' };
+    }
+    porProducto.set(productoId, { productoId, cantidad: cantidad + (porProducto.get(productoId)?.cantidad || 0) });
+  }
+
+  return {
+    pedido: {
+      clienteId,
+      cliente: { nombre, telefono },
+      entrega,
+      items: [...porProducto.values()],
+      fechaEntrega,
+      horario: textoOpcional(cuerpo.horario, 40),
+      direccion: entrega === 'retiro' ? null : textoOpcional(cuerpo.direccion, 150),
+      localidad: entrega === 'retiro' ? null : textoOpcional(cuerpo.localidad, 80),
+      costoEnvio,
+      correo: entrega === 'correo' ? textoOpcional(cuerpo.correo, 40) : null,
+      diasEstimados: entrega === 'correo' ? textoOpcional(cuerpo.diasEstimados, 30) : null,
+      pagado,
+      medio: pagado ? medio : null,
+      nota: textoOpcional(cuerpo.nota, 300),
+    },
+  };
+}
+
+const idDe = (req) => Number.parseInt(req.params.id, 10) || 0;
+const NOMBRES_ESTADO = { preparando: 'en preparación', listo: 'listo', en_camino: 'en camino' };
+
+app.get('/clientes', ruta('No se pudieron obtener los clientes', async (req, res) => {
+  res.json(await obtenerClientes(req.negocioId));
+}));
+
+app.get('/pedidos', ruta('No se pudieron obtener los pedidos', async (req, res) => {
+  res.json(await obtenerPedidos(req.negocioId));
+}));
+
+app.post('/pedidos', rutaConValidacion('No se pudo crear el pedido', async (req, res) => {
+  const { pedido, error } = leerPedido(req.body || {});
+  if (error) return res.status(400).json({ error });
+  const creado = await crearPedido(req.negocioId, pedido);
+  res.status(201).json({ mensaje: `Pedido #${creado.id} creado por ${pesos.format(creado.total)}`, pedido: creado });
+}));
+
+app.post('/pedidos/:id/avanzar', rutaConValidacion('No se pudo cambiar el estado', async (req, res) => {
+  const estadoNuevo = await avanzarPedido(req.negocioId, idDe(req));
+  res.json({ mensaje: `Pedido #${idDe(req)} ${NOMBRES_ESTADO[estadoNuevo]}`, estado: estadoNuevo });
+}));
+
+app.post('/pedidos/:id/cobrar', rutaConValidacion('No se pudo cobrar el pedido', async (req, res) => {
+  if (!MEDIOS_PAGO.includes(req.body?.medio)) return res.status(400).json({ error: 'Elegí con qué pagó el cliente.' });
+  const pedido = await cobrarPedido(req.negocioId, idDe(req), req.body.medio);
+  res.json({ mensaje: `Pedido #${pedido.id} cobrado: ${pesos.format(pedido.total)}` });
+}));
+
+app.post('/pedidos/:id/entregar', rutaConValidacion('No se pudo entregar el pedido', async (req, res) => {
+  const medio = req.body?.medio;
+  if (medio !== undefined && medio !== null && !MEDIOS_PAGO.includes(medio)) {
+    return res.status(400).json({ error: 'Elegí con qué pagó el cliente.' });
+  }
+  const pedido = await entregarPedido(req.negocioId, idDe(req), medio || null);
+  const cobro = pedido.cobradoAhora ? ` y cobrado (${pesos.format(pedido.total)})` : '';
+  res.json({ mensaje: `Pedido #${pedido.id} entregado${cobro}` });
+}));
+
+app.post('/pedidos/:id/cancelar', rutaConValidacion('No se pudo cancelar el pedido', async (req, res) => {
+  const medio = req.body?.medioDevolucion || null;
+  if (medio && !MEDIOS_PAGO.includes(medio)) return res.status(400).json({ error: 'Elegí cómo le devolviste la plata.' });
+  const pedido = await cancelarPedido(req.negocioId, idDe(req), medio);
+  const devolucion = pedido.pagado ? `: devolución de ${pesos.format(pedido.total)} registrada como gasto` : '';
+  res.json({ mensaje: `Pedido #${pedido.id} cancelado${devolucion}` });
+}));
+
+app.put('/pedidos/:id/envio', rutaConValidacion('No se pudieron guardar los datos del envío', async (req, res) => {
+  const cuerpo = req.body || {};
+  await guardarEnvioPedido(req.negocioId, idDe(req), {
+    correo: textoOpcional(cuerpo.correo, 40),
+    seguimiento: textoOpcional(cuerpo.seguimiento, 60),
+    diasEstimados: textoOpcional(cuerpo.diasEstimados, 30),
+  });
+  res.json({ mensaje: 'Datos del envío guardados' });
 }));
 
 // Cada media hora se borran las demos de más de 3 horas (por si alguien cerró sin tocar Salir).
