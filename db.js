@@ -29,7 +29,8 @@ async function obtenerNegocio(negocioId) {
 
 async function obtenerStock(negocioId) {
   const resultado = await pool.query(
-    `SELECT p.id, p.nombre, p.categoria, p.precio_venta::float AS precio, p.stock_minimo,
+    `SELECT p.id, p.nombre, p.categoria, p.precio_venta::float AS precio,
+            p.precio_costo::float AS costo, p.margen::float AS margen, p.stock_minimo,
             ${CALCULO_STOCK}::int AS stock
      FROM productos p
      LEFT JOIN movimientos m ON m.producto_id = p.id
@@ -231,13 +232,23 @@ async function registrarEntrada(productoId, cantidad) {
   );
 }
 
-async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null) {
+async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null, margen = null) {
   const resultado = await pool.query(
-    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto]
+    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo, margen)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen]
   );
   return resultado.rows[0].id;
+}
+
+async function actualizarProducto(negocioId, productoId, { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen }) {
+  const resultado = await pool.query(
+    `UPDATE productos SET nombre = $3, categoria = $4, precio_venta = $5, stock_minimo = $6,
+            precio_costo = $7, margen = $8
+     WHERE id = $1 AND negocio_id = $2`,
+    [productoId, negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen]
+  );
+  return resultado.rowCount === 1;
 }
 
 // ---------- Caja ----------
@@ -408,6 +419,445 @@ async function obtenerBalance(negocioId, mes) {
   return resultado.rows[0];
 }
 
+// ---------- Proveedores y compras ----------
+
+const FRECUENCIAS = ['semanal', 'quincenal', 'mensual', 'sin_fijo'];
+
+// Suma una semana, dos semanas o un mes a una fecha 'YYYY-MM-DD'.
+function siguienteFecha(fecha, frecuencia) {
+  const [anio, mes, dia] = fecha.split('-').map(Number);
+  const d = new Date(Date.UTC(anio, mes - 1, dia));
+  if (frecuencia === 'semanal') d.setUTCDate(d.getUTCDate() + 7);
+  if (frecuencia === 'quincenal') d.setUTCDate(d.getUTCDate() + 14);
+  if (frecuencia === 'mensual') d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+// Una compra está pagada si tiene su gasto de pago, o si el saldo a favor la cubrió entera.
+const COMPRA_PAGADA = `(EXISTS (SELECT 1 FROM gastos g WHERE g.compra_id = c.id) OR c.descuento >= c.total)`;
+
+// Saldo a favor con un proveedor: lo que se le reclamó "para descontar" menos lo que ya se descontó en pagos.
+const SALDO_A_FAVOR = (proveedor) => `GREATEST(0,
+  COALESCE((SELECT SUM(r.cantidad * r.costo) FROM reclamos r
+            WHERE r.proveedor_id = ${proveedor} AND r.resolucion = 'descuento'), 0)
+  - COALESCE((SELECT SUM(cd.descuento) FROM compras cd WHERE cd.proveedor_id = ${proveedor}), 0))`;
+
+// Proveedores con cuánto se les debe (compras que todavía no tienen su pago registrado) y el saldo a favor.
+async function obtenerProveedores(negocioId) {
+  const resultado = await pool.query(
+    `SELECT pr.id, pr.nombre, pr.telefono, pr.frecuencia,
+            to_char(pr.proximo_pedido, 'YYYY-MM-DD') AS proximo_pedido,
+            pr.monto_estimado::float AS monto_estimado, pr.dias_para_pagar,
+            COALESCE((SELECT SUM(c.total - c.descuento) FROM compras c
+                      WHERE c.proveedor_id = pr.id AND NOT ${COMPRA_PAGADA}), 0)::float AS deuda,
+            ${SALDO_A_FAVOR('pr.id')}::float AS a_favor,
+            (SELECT to_char(MAX(c.fecha), 'YYYY-MM-DD') FROM compras c WHERE c.proveedor_id = pr.id) AS ultima_compra
+     FROM proveedores pr
+     WHERE pr.negocio_id = $1
+     ORDER BY pr.nombre`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+// Crea un proveedor nuevo o, si viene un id, actualiza ese.
+async function guardarProveedor(negocioId, id, datos) {
+  const valores = [negocioId, datos.nombre, datos.telefono, datos.frecuencia,
+    datos.proximoPedido, datos.montoEstimado, datos.diasParaPagar];
+  try {
+    const resultado = id
+      ? await pool.query(
+        `UPDATE proveedores SET nombre = $2, telefono = $3, frecuencia = $4, proximo_pedido = $5,
+                monto_estimado = $6, dias_para_pagar = $7
+         WHERE id = $8 AND negocio_id = $1 RETURNING id`,
+        [...valores, id]
+      )
+      : await pool.query(
+        `INSERT INTO proveedores (negocio_id, nombre, telefono, frecuencia, proximo_pedido, monto_estimado, dias_para_pagar)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        valores
+      );
+    if (resultado.rowCount === 0) throw new ErrorVenta(404, 'Ese proveedor no existe.');
+    return resultado.rows[0].id;
+  } catch (error) {
+    if (error.code === '23505') throw new ErrorVenta(409, `Ya hay un proveedor llamado "${datos.nombre}".`);
+    throw error;
+  }
+}
+
+// "Esta vez no pido": corre el próximo pedido a la fecha siguiente.
+async function saltarPedido(negocioId, proveedorId) {
+  const resultado = await pool.query(
+    `SELECT frecuencia, to_char(proximo_pedido, 'YYYY-MM-DD') AS proximo
+     FROM proveedores WHERE id = $1 AND negocio_id = $2`,
+    [proveedorId, negocioId]
+  );
+  const proveedor = resultado.rows[0];
+  if (!proveedor) throw new ErrorVenta(404, 'Ese proveedor no existe.');
+  if (!proveedor.proximo || proveedor.frecuencia === 'sin_fijo') {
+    throw new ErrorVenta(400, 'Este proveedor no tiene un día fijo de pedido.');
+  }
+  const siguiente = siguienteFecha(proveedor.proximo, proveedor.frecuencia);
+  await pool.query('UPDATE proveedores SET proximo_pedido = $1 WHERE id = $2', [siguiente, proveedorId]);
+  return siguiente;
+}
+
+// Devuelve el id de la categoría "Mercadería" (si el negocio todavía no tiene categorías, le carga las de ejemplo).
+async function categoriaMercaderia(cliente, negocioId) {
+  await cliente.query(
+    `INSERT INTO categorias_gasto (negocio_id, nombre)
+     SELECT $1, unnest($2::text[])
+     WHERE NOT EXISTS (SELECT 1 FROM categorias_gasto WHERE negocio_id = $1)
+     ON CONFLICT DO NOTHING`,
+    [negocioId, CATEGORIAS_INICIALES]
+  );
+  const resultado = await cliente.query(
+    `INSERT INTO categorias_gasto (negocio_id, nombre) VALUES ($1, 'Mercadería')
+     ON CONFLICT (negocio_id, nombre) DO UPDATE SET nombre = EXCLUDED.nombre RETURNING id`,
+    [negocioId]
+  );
+  return resultado.rows[0].id;
+}
+
+// Paga una compra: primero usa el saldo a favor con ese proveedor (si hay) y el resto se registra como gasto.
+// Devuelve cuánto se pagó de verdad y cuánto se cubrió con saldo a favor.
+async function registrarPagoCompra(cliente, negocioId, compraId, medio) {
+  const datos = await cliente.query(
+    `SELECT c.id, c.total::float AS total, c.descuento::float AS descuento, pr.nombre AS proveedor,
+            ${SALDO_A_FAVOR('c.proveedor_id')}::float AS a_favor
+     FROM compras c JOIN proveedores pr ON pr.id = c.proveedor_id
+     WHERE c.id = $1`,
+    [compraId]
+  );
+  const compra = datos.rows[0];
+  const usado = redondear(Math.min(compra.a_favor, compra.total - compra.descuento));
+  if (usado > 0) {
+    await cliente.query('UPDATE compras SET descuento = descuento + $1 WHERE id = $2', [usado, compraId]);
+  }
+  const pagado = redondear(compra.total - compra.descuento - usado);
+  if (pagado > 0) {
+    const categoriaId = await categoriaMercaderia(cliente, negocioId);
+    const descripcion = `Pago compra #${compra.id} · ${compra.proveedor}${usado > 0 ? ' (con saldo a favor)' : ''}`;
+    await cliente.query(
+      `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, compra_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [negocioId, categoriaId, descripcion.slice(0, 120), medio, pagado, compra.id]
+    );
+  }
+  return { pagado, usado, proveedor: compra.proveedor, total: compra.total };
+}
+
+// Redondea un precio de venta siempre para arriba: de $1.000 para arriba, a los $100; abajo, a los $10.
+// (Se resta un centavo antes para que un precio que ya es redondo, como 6.800, no suba a 6.900.)
+function redondearPrecio(precio) {
+  const paso = precio >= 1000 ? 100 : 10;
+  return Math.ceil((precio - 0.01) / paso) * paso;
+}
+
+// Llega mercadería de un proveedor: suma al stock, actualiza el precio de costo,
+// queda la compra para pagar (o se paga en el momento) y se corre la fecha del próximo pedido.
+async function registrarCompra(negocioId, { proveedorId, items, pagarAhora, medio, nota }) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultadoProveedor = await cliente.query(
+      `SELECT id, nombre, frecuencia, dias_para_pagar,
+              to_char(proximo_pedido, 'YYYY-MM-DD') AS proximo,
+              to_char(CURRENT_DATE + 3, 'YYYY-MM-DD') AS limite
+       FROM proveedores WHERE id = $1 AND negocio_id = $2 FOR UPDATE`,
+      [proveedorId, negocioId]
+    );
+    const proveedor = resultadoProveedor.rows[0];
+    if (!proveedor) throw new ErrorVenta(404, 'Ese proveedor no existe.');
+
+    const ids = items.map((item) => item.productoId);
+    const productos = await cliente.query(
+      'SELECT id FROM productos WHERE negocio_id = $1 AND id = ANY($2::int[])',
+      [negocioId, ids]
+    );
+    if (productos.rowCount !== new Set(ids).size) throw new ErrorVenta(404, 'Alguno de los productos ya no existe.');
+
+    const total = redondear(items.reduce((suma, item) => suma + item.cantidad * item.costo, 0));
+    if (!(total > 0)) throw new ErrorVenta(400, 'El total de la compra tiene que ser mayor a $0.');
+
+    const compra = await cliente.query(
+      `INSERT INTO compras (negocio_id, proveedor_id, total, vence, nota)
+       VALUES ($1, $2, $3, CURRENT_DATE + $4::int, $5)
+       RETURNING id, to_char(vence, 'YYYY-MM-DD') AS vence`,
+      [negocioId, proveedorId, total, proveedor.dias_para_pagar, nota]
+    );
+    const { id: compraId, vence } = compra.rows[0];
+    const preciosNuevos = [];
+
+    for (const item of items) {
+      await cliente.query(
+        `INSERT INTO movimientos (producto_id, tipo, cantidad, nota, compra_id, precio_unitario)
+         VALUES ($1, 'entrada', $2, $3, $4, $5)`,
+        [item.productoId, item.cantidad, `Compra #${compraId} · ${proveedor.nombre}`, compraId, item.costo]
+      );
+      // El último precio al que se compró pasa a ser el precio de costo (sirve para el margen del balance).
+      // Si el producto tiene margen guardado, el precio de venta se recalcula con el costo nuevo.
+      const producto = await cliente.query(
+        `SELECT nombre, precio_venta::float AS precio, margen::float AS margen FROM productos WHERE id = $1`,
+        [item.productoId]
+      );
+      const { nombre, precio, margen } = producto.rows[0];
+      const precioNuevo = margen === null ? precio : redondearPrecio(item.costo * (1 + margen / 100));
+      await cliente.query(
+        'UPDATE productos SET precio_costo = $1, precio_venta = $2 WHERE id = $3',
+        [item.costo, precioNuevo, item.productoId]
+      );
+      if (precioNuevo !== precio) preciosNuevos.push({ nombre, antes: precio, ahora: precioNuevo });
+    }
+
+    const pago = pagarAhora ? await registrarPagoCompra(cliente, negocioId, compraId, medio) : null;
+
+    // Si esta compra es la del pedido programado (o llegó hasta 3 días antes), se corre al siguiente.
+    let proximoPedido = proveedor.proximo;
+    if (proximoPedido && proveedor.frecuencia !== 'sin_fijo' && proximoPedido <= proveedor.limite) {
+      while (proximoPedido <= proveedor.limite) proximoPedido = siguienteFecha(proximoPedido, proveedor.frecuencia);
+      await cliente.query('UPDATE proveedores SET proximo_pedido = $1 WHERE id = $2', [proximoPedido, proveedorId]);
+    }
+
+    await cliente.query('COMMIT');
+    return { id: compraId, total, vence, pagada: Boolean(pagarAhora), pago, proximoPedido, preciosNuevos };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+async function pagarCompra(negocioId, compraId, medio) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultado = await cliente.query(
+      `SELECT c.id, ${COMPRA_PAGADA} AS pagada, c.proveedor_id
+       FROM compras c WHERE c.id = $1 AND c.negocio_id = $2`,
+      [compraId, negocioId]
+    );
+    const compra = resultado.rows[0];
+    if (!compra) throw new ErrorVenta(404, 'Esa compra no existe.');
+    // Se bloquea el proveedor para que dos pagos al mismo tiempo no usen el mismo saldo a favor.
+    await cliente.query('SELECT id FROM proveedores WHERE id = $1 FOR UPDATE', [compra.proveedor_id]);
+    if (compra.pagada) throw new ErrorVenta(409, 'Esa compra ya está pagada.');
+    const pago = await registrarPagoCompra(cliente, negocioId, compraId, medio);
+    await cliente.query('COMMIT');
+    return pago;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// Lo último que costó cada producto con cada proveedor (para comparar cuando vuelve a llegar).
+async function obtenerUltimosCostos(negocioId) {
+  const resultado = await pool.query(
+    `SELECT DISTINCT ON (c.proveedor_id, m.producto_id)
+            c.proveedor_id, m.producto_id, m.precio_unitario::float AS costo,
+            to_char(c.fecha, 'YYYY-MM-DD') AS fecha
+     FROM movimientos m JOIN compras c ON c.id = m.compra_id
+     WHERE c.negocio_id = $1 AND m.tipo = 'entrada'
+     ORDER BY c.proveedor_id, m.producto_id, c.fecha DESC, m.id DESC`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+// Compras que todavía no se pagaron, de la que vence antes a la que vence después.
+async function obtenerComprasPendientes(negocioId) {
+  const resultado = await pool.query(
+    `SELECT c.id, c.proveedor_id, pr.nombre AS proveedor, to_char(c.fecha, 'YYYY-MM-DD') AS fecha,
+            c.total::float AS total, c.descuento::float AS descuento,
+            ${SALDO_A_FAVOR('c.proveedor_id')}::float AS a_favor,
+            to_char(c.vence, 'YYYY-MM-DD') AS vence,
+            (c.vence - CURRENT_DATE) AS dias_para_vencer,
+            (SELECT json_agg(json_build_object('nombre', p.nombre, 'cantidad', m.cantidad,
+                                               'costo', m.precio_unitario::float) ORDER BY m.id)
+             FROM movimientos m JOIN productos p ON p.id = m.producto_id
+             WHERE m.compra_id = c.id AND m.tipo = 'entrada') AS items
+     FROM compras c JOIN proveedores pr ON pr.id = c.proveedor_id
+     WHERE c.negocio_id = $1 AND NOT ${COMPRA_PAGADA}
+     ORDER BY c.vence, c.id`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+// ¿Alcanza la plata? Lo que hay que pagar en los próximos 7 días (compras ya recibidas
+// y pedidos programados, con su monto estimado) contra lo que se vende en promedio por semana.
+async function obtenerCompromisos(negocioId) {
+  const resultado = await pool.query(
+    `WITH por_proveedor AS (
+       SELECT pr.id, ${SALDO_A_FAVOR('pr.id')} AS a_favor,
+              COALESCE((SELECT SUM(c.total - c.descuento) FROM compras c
+                        WHERE c.proveedor_id = pr.id AND NOT ${COMPRA_PAGADA}), 0) AS deuda,
+              COALESCE((SELECT SUM(c.total - c.descuento) FROM compras c
+                        WHERE c.proveedor_id = pr.id AND NOT ${COMPRA_PAGADA}
+                          AND c.vence <= CURRENT_DATE + 7), 0) AS deuda_7_dias
+       FROM proveedores pr WHERE pr.negocio_id = $1
+     )
+     SELECT
+       COALESCE((SELECT SUM(GREATEST(0, deuda_7_dias - a_favor)) FROM por_proveedor), 0)::float AS compras_7_dias,
+       COALESCE((SELECT SUM(monto_estimado) FROM proveedores
+                 WHERE negocio_id = $1 AND proximo_pedido IS NOT NULL
+                   AND proximo_pedido + dias_para_pagar <= CURRENT_DATE + 7), 0)::float AS estimados_7_dias,
+       COALESCE((SELECT SUM(GREATEST(0, deuda - a_favor)) FROM por_proveedor), 0)::float AS deuda_total,
+       COALESCE((SELECT SUM(total) FROM ventas
+                 WHERE negocio_id = $1 AND fecha >= CURRENT_DATE - 27), 0)::float / 4 AS promedio_semanal`,
+    [negocioId]
+  );
+  const datos = resultado.rows[0];
+  datos.a_pagar_7_dias = redondear(datos.compras_7_dias + datos.estimados_7_dias);
+  datos.promedio_semanal = Math.round(datos.promedio_semanal);
+  datos.alcanza = datos.a_pagar_7_dias <= datos.promedio_semanal;
+  return datos;
+}
+
+// ---------- Reclamos a proveedores ----------
+
+const MOTIVOS_RECLAMO = ['roto', 'vencido', 'falto', 'equivocado', 'otro'];
+const NOMBRES_MOTIVO = { roto: 'llegó roto', vencido: 'vencido', falto: 'faltó', equivocado: 'equivocado', otro: 'otro motivo' };
+
+// Compras de los últimos 60 días con lo que llegó de cada producto y cuánto ya se reclamó.
+async function obtenerComprasRecientes(negocioId) {
+  const resultado = await pool.query(
+    `SELECT c.id, c.proveedor_id, to_char(c.fecha, 'YYYY-MM-DD') AS fecha, c.total::float AS total,
+            ${COMPRA_PAGADA} AS pagada,
+            (SELECT json_agg(x ORDER BY x.nombre) FROM (
+               SELECT m.producto_id, p.nombre, SUM(m.cantidad)::int AS cantidad,
+                      (SUM(m.cantidad * m.precio_unitario) / SUM(m.cantidad))::float AS costo,
+                      COALESCE((SELECT SUM(r.cantidad) FROM reclamos r
+                                WHERE r.compra_id = c.id AND r.producto_id = m.producto_id), 0)::int AS reclamado
+               FROM movimientos m JOIN productos p ON p.id = m.producto_id
+               WHERE m.compra_id = c.id AND m.tipo = 'entrada'
+               GROUP BY m.producto_id, p.nombre) x) AS items
+     FROM compras c
+     WHERE c.negocio_id = $1 AND c.fecha >= CURRENT_DATE - 60
+     ORDER BY c.fecha DESC, c.id DESC`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+async function obtenerReclamos(negocioId) {
+  const resultado = await pool.query(
+    `SELECT r.id, r.compra_id, pr.nombre AS proveedor, p.nombre AS producto, r.cantidad, r.motivo, r.resolucion,
+            (r.cantidad * r.costo)::float AS monto, to_char(r.fecha, 'YYYY-MM-DD') AS fecha,
+            to_char(r.repuesto_el, 'YYYY-MM-DD') AS repuesto_el, r.nota
+     FROM reclamos r
+     JOIN proveedores pr ON pr.id = r.proveedor_id
+     JOIN productos p ON p.id = r.producto_id
+     WHERE r.negocio_id = $1
+     ORDER BY (r.resolucion = 'reposicion' AND r.repuesto_el IS NULL) DESC, r.fecha DESC, r.id DESC
+     LIMIT 30`,
+    [negocioId]
+  );
+  return resultado.rows;
+}
+
+// Mercadería que llegó mal: sale del stock ahora y queda el reclamo (para descontar o para que la repongan).
+async function registrarReclamo(negocioId, { compraId, productoId, cantidad, motivo, resolucion, nota }) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultadoCompra = await cliente.query(
+      `SELECT c.id, c.proveedor_id, pr.nombre AS proveedor
+       FROM compras c JOIN proveedores pr ON pr.id = c.proveedor_id
+       WHERE c.id = $1 AND c.negocio_id = $2 FOR UPDATE OF c`,
+      [compraId, negocioId]
+    );
+    const compra = resultadoCompra.rows[0];
+    if (!compra) throw new ErrorVenta(404, 'Esa compra no existe.');
+
+    const producto = await cliente.query(
+      'SELECT nombre FROM productos WHERE id = $1 AND negocio_id = $2 FOR UPDATE',
+      [productoId, negocioId]
+    );
+    if (producto.rowCount === 0) throw new ErrorVenta(404, 'Ese producto no existe.');
+    const nombreProducto = producto.rows[0].nombre;
+
+    const llegada = await cliente.query(
+      `SELECT COALESCE(SUM(cantidad), 0)::int AS cantidad,
+              COALESCE(SUM(cantidad * precio_unitario) / NULLIF(SUM(cantidad), 0), 0)::float AS costo,
+              (SELECT COALESCE(SUM(cantidad), 0) FROM reclamos WHERE compra_id = $1 AND producto_id = $2)::int AS reclamado
+       FROM movimientos WHERE compra_id = $1 AND producto_id = $2 AND tipo = 'entrada'`,
+      [compraId, productoId]
+    );
+    const { cantidad: llego, costo, reclamado } = llegada.rows[0];
+    if (llego === 0) throw new ErrorVenta(400, `En la compra #${compraId} no vino ${nombreProducto}.`);
+    if (cantidad > llego - reclamado) {
+      throw new ErrorVenta(409, `De ${nombreProducto} llegaron ${llego} en esa compra y ya reclamaste ${reclamado}: podés reclamar hasta ${llego - reclamado}.`);
+    }
+
+    const stock = await cliente.query(
+      `SELECT COALESCE(SUM(CASE WHEN tipo = 'venta' THEN -cantidad ELSE cantidad END), 0)::int AS stock
+       FROM movimientos WHERE producto_id = $1`,
+      [productoId]
+    );
+    if (cantidad > stock.rows[0].stock) {
+      throw new ErrorVenta(409, `Solo hay ${stock.rows[0].stock} de ${nombreProducto} en stock: no se pueden sacar ${cantidad}.`);
+    }
+
+    const reclamo = await cliente.query(
+      `INSERT INTO reclamos (negocio_id, proveedor_id, compra_id, producto_id, cantidad, costo, motivo, resolucion, nota)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [negocioId, compra.proveedor_id, compraId, productoId, cantidad, redondear(costo), motivo, resolucion, nota]
+    );
+    const reclamoId = reclamo.rows[0].id;
+    await cliente.query(
+      `INSERT INTO movimientos (producto_id, tipo, cantidad, nota, reclamo_id)
+       VALUES ($1, 'ajuste', $2, $3, $4)`,
+      [productoId, -cantidad, `Reclamo #${reclamoId} a ${compra.proveedor}: ${NOMBRES_MOTIVO[motivo]}`, reclamoId]
+    );
+
+    await cliente.query('COMMIT');
+    return { id: reclamoId, monto: redondear(cantidad * costo), producto: nombreProducto, proveedor: compra.proveedor };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+// El proveedor trajo lo que se reclamó: vuelve al stock, sin costo.
+async function recibirReposicion(negocioId, reclamoId) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN');
+    const resultado = await cliente.query(
+      `SELECT r.id, r.producto_id, r.cantidad, r.resolucion, r.repuesto_el, pr.nombre AS proveedor, p.nombre AS producto
+       FROM reclamos r
+       JOIN proveedores pr ON pr.id = r.proveedor_id
+       JOIN productos p ON p.id = r.producto_id
+       WHERE r.id = $1 AND r.negocio_id = $2 FOR UPDATE OF r`,
+      [reclamoId, negocioId]
+    );
+    const reclamo = resultado.rows[0];
+    if (!reclamo) throw new ErrorVenta(404, 'Ese reclamo no existe.');
+    if (reclamo.resolucion !== 'reposicion') throw new ErrorVenta(400, 'Ese reclamo se resolvió con un descuento, no con una reposición.');
+    if (reclamo.repuesto_el) throw new ErrorVenta(409, 'Esa reposición ya se registró.');
+    await cliente.query(
+      `INSERT INTO movimientos (producto_id, tipo, cantidad, nota, reclamo_id)
+       VALUES ($1, 'entrada', $2, $3, $4)`,
+      [reclamo.producto_id, reclamo.cantidad, `Reposición del reclamo #${reclamo.id} · ${reclamo.proveedor}`, reclamo.id]
+    );
+    await cliente.query('UPDATE reclamos SET repuesto_el = NOW() WHERE id = $1', [reclamo.id]);
+    await cliente.query('COMMIT');
+    return reclamo;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
 // ---------- Demo pública ----------
 
 // Productos de la vinoteca de ejemplo: [nombre, categoría, costo, precio, mínimo, stock inicial]
@@ -504,10 +954,9 @@ async function crearNegocioDemo() {
     }
 
     await cliente.query(
-      `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota) VALUES
-       ($1, 'entrada', 12, NOW() - interval '4 days 5 hours', 'Llegó el pedido del proveedor'),
-       ($2, 'ajuste', -1, NOW() - interval '2 days 6 hours', 'Botella rota')`,
-      [productos[0].id, productos[4].id]
+      `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota)
+       VALUES ($1, 'ajuste', -1, NOW() - interval '2 days 6 hours', 'Botella rota')`,
+      [productos[4].id]
     );
 
     // Caja: categorías, gastos del mes y el cierre de ayer.
@@ -520,7 +969,6 @@ async function crearNegocioDemo() {
       // [categoría, descripción, medio, monto, cuándo]
       ['Alquiler', 'Alquiler del local', 'transferencia', 350000, "date_trunc('month', NOW()) + interval '10 hours'"],
       ['Contador', 'Honorarios del mes', 'transferencia', 45000, "date_trunc('month', NOW()) + interval '2 days 11 hours'"],
-      ['Mercadería', 'Pedido a la distribuidora (12 Malbec)', 'transferencia', 54000, "NOW() - interval '4 days 5 hours'"],
       ['Servicios (luz, agua, internet)', 'Luz', 'debito', 38000, "NOW() - interval '6 days 3 hours'"],
       ['Insumos (bolsas, limpieza)', 'Bolsas y papel de regalo', 'efectivo', 12000, "NOW() - interval '3 days 2 hours'"],
       ['Insumos (bolsas, limpieza)', 'Artículos de limpieza', 'efectivo', 6500, "NOW() - interval '1 day 4 hours'"],
@@ -533,6 +981,76 @@ async function crearNegocioDemo() {
         [negocioId, categoria(nombreCategoria), descripcion, medio, monto]
       );
     }
+    // Proveedores: uno que se paga al recibir (y ya entregó), otro a 15 días (con una compra sin pagar) y otro mensual.
+    const proveedores = await cliente.query(
+      `INSERT INTO proveedores (negocio_id, nombre, telefono, frecuencia, proximo_pedido, monto_estimado, dias_para_pagar)
+       VALUES ($1, 'Distribuidora Andes', '249 412-3456', 'semanal',
+               CURRENT_DATE + ((9 - EXTRACT(DOW FROM CURRENT_DATE)::int) % 7), 55000, 0),
+              ($1, 'Bodega Patagonia', '299 455-7788', 'quincenal', CURRENT_DATE + 2, 90000, 15),
+              ($1, 'Espumantes del Sur', '261 430-1122', 'mensual', CURRENT_DATE + 12, 60000, 30)
+       RETURNING id`,
+      [negocioId]
+    );
+    const [andes, patagonia] = proveedores.rows.map((p) => p.id);
+    const comprasDemo = [];
+    const COMPRAS_DEMO = [
+      // [proveedor, hace cuánto, días para pagar, pagada, [[producto, cantidad, costo]]]
+      [andes, "4 days 5 hours", 0, true, [[0, 12, 4500]]],
+      [patagonia, "12 days 3 hours", 15, false, [[3, 4, 7800], [5, 6, 5400]]],
+    ];
+    for (const [proveedorId, hace, diasParaPagar, pagada, items] of COMPRAS_DEMO) {
+      const total = items.reduce((suma, [, cantidad, costo]) => suma + cantidad * costo, 0);
+      const compra = await cliente.query(
+        `INSERT INTO compras (negocio_id, proveedor_id, fecha, total, vence)
+         VALUES ($1, $2, NOW() - $3::interval, $4, (NOW() - $3::interval)::date + $5::int)
+         RETURNING id, fecha`,
+        [negocioId, proveedorId, hace, total, diasParaPagar]
+      );
+      const { id: compraId, fecha } = compra.rows[0];
+      comprasDemo.push(compraId);
+      const nombreProveedor = proveedorId === andes ? 'Distribuidora Andes' : 'Bodega Patagonia';
+      for (const [indice, cantidad, costo] of items) {
+        await cliente.query(
+          `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, compra_id, precio_unitario)
+           VALUES ($1, 'entrada', $2, $3, $4, $5, $6)`,
+          [productos[indice].id, cantidad, fecha, `Compra #${compraId} · ${nombreProveedor}`, compraId, costo]
+        );
+      }
+      if (pagada) {
+        await cliente.query(
+          `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, fecha, compra_id)
+           VALUES ($1, $2, $3, 'transferencia', $4, $5, $6)`,
+          [negocioId, categoria('Mercadería'), `Pago compra #${compraId} · ${nombreProveedor}`, total, fecha, compraId]
+        );
+      }
+    }
+
+    // Reclamos: un Malbec roto que la distribuidora va a reponer y un Chardonnay roto que la bodega descuenta.
+    const RECLAMOS_DEMO = [
+      // [compra, proveedor, producto, costo, resolución, hace cuánto]
+      [comprasDemo[0], andes, 0, 4500, 'reposicion', '4 days 2 hours'],
+      [comprasDemo[1], patagonia, 5, 5400, 'descuento', '11 days 5 hours'],
+    ];
+    for (const [compraId, proveedorId, indice, costo, resolucion, hace] of RECLAMOS_DEMO) {
+      const reclamo = await cliente.query(
+        `INSERT INTO reclamos (negocio_id, proveedor_id, compra_id, producto_id, cantidad, costo, motivo, resolucion, fecha)
+         VALUES ($1, $2, $3, $4, 1, $5, 'roto', $6, NOW() - $7::interval) RETURNING id, fecha`,
+        [negocioId, proveedorId, compraId, productos[indice].id, costo, resolucion, hace]
+      );
+      const nombreProveedor = proveedorId === andes ? 'Distribuidora Andes' : 'Bodega Patagonia';
+      await cliente.query(
+        `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, reclamo_id)
+         VALUES ($1, 'ajuste', -1, $2, $3, $4)`,
+        [productos[indice].id, reclamo.rows[0].fecha, `Reclamo #${reclamo.rows[0].id} a ${nombreProveedor}: llegó roto`, reclamo.rows[0].id]
+      );
+    }
+    // Los tintos de la demo mantienen su margen: si cambia el costo, el precio se actualiza solo.
+    await cliente.query(
+      `UPDATE productos SET margen = ROUND((precio_venta / precio_costo - 1) * 100)
+       WHERE negocio_id = $1 AND categoria = 'Tintos'`,
+      [negocioId]
+    );
+
     await cliente.query(
       `INSERT INTO cierres_caja (negocio_id, fecha, efectivo_inicial, efectivo_esperado, efectivo_contado, diferencia, nota)
        SELECT $1, CURRENT_DATE - 1, 20000, esperado, esperado, 0, 'Cierre de ejemplo'
@@ -567,6 +1085,9 @@ async function borrarNegocioDemo(negocioId) {
       );
       await cliente.query('DELETE FROM ventas WHERE negocio_id = $1', [negocioId]); // los pagos se borran solos (CASCADE)
       await cliente.query('DELETE FROM gastos WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM reclamos WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM compras WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM proveedores WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM categorias_gasto WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM cierres_caja WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM productos WHERE negocio_id = $1', [negocioId]);
@@ -593,9 +1114,12 @@ async function borrarDemosViejas(horas) {
 
 module.exports = {
   pool, obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarEntrada, crearProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
   obtenerCajaHoy, cerrarCaja, obtenerBalance,
+  FRECUENCIAS, obtenerProveedores, guardarProveedor, saltarPedido,
+  registrarCompra, pagarCompra, obtenerComprasPendientes, obtenerCompromisos, obtenerUltimosCostos,
+  MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

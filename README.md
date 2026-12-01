@@ -23,7 +23,11 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 - **Caja del día:** muestra cuánto efectivo debería haber (lo que había al abrir, más las ventas en efectivo, menos los gastos en efectivo). Al cerrar, se carga lo contado (escribiendo el total o contando cuántos billetes hay de cada uno) y el sistema avisa si sobra o falta plata.
 - **Gastos con categorías propias:** el sistema trae categorías comunes (alquiler, servicios, sueldos...) y cada negocio puede crear las suyas.
 - **Balance mensual,** del 1 al último día del mes: cuánto entró, cuánto salió y cuánto quedó, comparado con el mes anterior, con gastos por categoría, ventas por medio de pago, gráfico día a día y el margen de lo vendido según el precio de costo.
-- **Alta de productos** con categoría, precio de venta, precio de costo (opcional) y stock mínimo.
+- **Proveedores y compras programadas:** cada proveedor tiene su día de pedido (cada semana, cada 2 semanas o cada mes), un monto estimado y su plazo de pago. El sistema muestra los próximos pedidos y las compras a pagar, y avisa si lo que hay que pagar en los próximos 7 días supera lo que entra en promedio por semana.
+- **Recibir mercadería de un proveedor:** se cargan los productos que llegaron y lo que costó cada uno. Suma al stock, actualiza el precio de costo y queda para pagar (o se paga en el momento). Al pagarla, se registra sola como gasto de Mercadería en la caja.
+- **Reclamos a proveedores:** si algo llega roto, vencido, de menos o equivocado, se registra sobre la compra (por ejemplo, 1 botella de una caja de 6). Sale del stock y el proveedor lo descuenta (queda saldo a favor que se usa solo en el próximo pago) o lo repone (vuelve al stock cuando lo trae).
+- **Productos con margen:** costo + margen % calcula el precio de venta (o al revés, si se escribe el precio a mano). Si el producto mantiene su margen, cuando llega mercadería con otro costo el precio de venta se actualiza solo, y al recibirla se ve cuánto subió el costo.
+- **Alta y edición de productos** con categoría, costo, margen, precio de venta y stock mínimo.
 - **Login propio** con sesiones y límite de intentos.
 - **Demo pública aislada:** cada visitante recibe su propio negocio temporal, que se borra al salir o a las pocas horas, sin tocar los datos reales.
 
@@ -31,6 +35,7 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 |---|---|
 | ![Pantalla de login](docs/login.png) | ![Registrar una venta](docs/venta.png) |
 | ![Caja del día](docs/caja.png) | ![Balance del mes](docs/balance.png) |
+| ![Proveedores y compras](docs/proveedores.png) | |
 | ![Historial de movimientos](docs/movimientos.png) | |
 
 ## Tecnologías
@@ -51,6 +56,7 @@ Algunas decisiones del diseño:
 
 - **El stock no se guarda, se calcula.** Cada venta, entrada o ajuste es un movimiento, y el stock de un producto es la suma de sus movimientos. Así hay un historial completo y nunca se "pisa" un número a mano. Las correcciones se hacen con un movimiento de tipo `ajuste`.
 - **El cierre de caja se calcula en el servidor:** la página muestra la diferencia en vivo, pero el número que se guarda lo vuelve a calcular el servidor con los datos de la base.
+- **Una compra pagada es una compra con su gasto:** no hay un campo "pagada" que pueda quedar desactualizado. Si se borra el gasto del pago, la compra vuelve sola a "a pagar".
 - **Validaciones en el servidor,** no solo en la página: cantidades enteras y positivas, que el producto exista, que haya stock suficiente y que los pagos sumen el total.
 - **Cada venta es una transacción:** los productos, el stock y los pagos se guardan todos juntos o no se guarda nada, y los productos se bloquean mientras se registra la venta para que dos ventas simultáneas no vendan el mismo stock.
 - **Consultas parametrizadas** (`$1`, `$2`) en todas las consultas, para evitar inyección SQL.
@@ -82,7 +88,6 @@ npm start
 ## Próximos pasos
 
 - Variantes de producto (talle y color) para comercios de ropa.
-- Proveedores y compras programadas: días fijos de pedido, próximos pagos y aviso si no alcanza la plata.
 - Pedidos de clientes y envíos.
 - División de ganancias entre socios.
 - Tienda online conectada al mismo stock.

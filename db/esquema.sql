@@ -81,6 +81,64 @@ CREATE TABLE cierres_caja (
   UNIQUE (negocio_id, fecha)
 );
 
+-- Proveedores y compras (módulo 3)
+-- Cada proveedor con su día de pedido y su forma de pago.
+CREATE TABLE proveedores (
+  id SERIAL PRIMARY KEY,
+  negocio_id INT NOT NULL REFERENCES negocios(id),
+  nombre VARCHAR(100) NOT NULL,
+  telefono VARCHAR(40),
+  frecuencia VARCHAR(12) NOT NULL DEFAULT 'sin_fijo'
+    CHECK (frecuencia IN ('semanal', 'quincenal', 'mensual', 'sin_fijo')),
+  proximo_pedido DATE,
+  monto_estimado NUMERIC(12,2) CHECK (monto_estimado >= 0),
+  dias_para_pagar INT NOT NULL DEFAULT 0 CHECK (dias_para_pagar BETWEEN 0 AND 120),  -- 0 = se paga al recibir
+  UNIQUE (negocio_id, nombre)
+);
+
+-- Cada vez que llega mercadería de un proveedor.
+CREATE TABLE compras (
+  id SERIAL PRIMARY KEY,
+  negocio_id INT NOT NULL REFERENCES negocios(id),
+  proveedor_id INT NOT NULL REFERENCES proveedores(id),
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  total NUMERIC(12,2) NOT NULL CHECK (total > 0),
+  vence DATE NOT NULL,   -- hasta cuándo hay tiempo de pagarla
+  nota TEXT
+);
+
+-- Los productos que llegaron en cada compra (suman al stock como entradas).
+ALTER TABLE movimientos ADD COLUMN compra_id INT REFERENCES compras(id);
+
+-- Cuando se paga una compra, se registra como gasto. Si el gasto existe, la compra está pagada.
+ALTER TABLE gastos ADD COLUMN compra_id INT UNIQUE REFERENCES compras(id);
+
+-- Margen y reclamos a proveedores
+-- Si un producto tiene margen, cuando cambia el costo el precio de venta se recalcula solo.
+ALTER TABLE productos ADD COLUMN margen NUMERIC(7,2) CHECK (margen >= 0);
+
+-- Saldo a favor (de reclamos) que se usó para pagar cada compra.
+ALTER TABLE compras ADD COLUMN descuento NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (descuento >= 0);
+
+-- Mercadería que llegó mal: sale del stock y el proveedor la descuenta o la repone.
+CREATE TABLE reclamos (
+  id SERIAL PRIMARY KEY,
+  negocio_id INT NOT NULL REFERENCES negocios(id),
+  proveedor_id INT NOT NULL REFERENCES proveedores(id),
+  compra_id INT NOT NULL REFERENCES compras(id),
+  producto_id INT NOT NULL REFERENCES productos(id),
+  cantidad INT NOT NULL CHECK (cantidad > 0),
+  costo NUMERIC(12,2) NOT NULL CHECK (costo >= 0),
+  motivo VARCHAR(12) NOT NULL CHECK (motivo IN ('roto', 'vencido', 'falto', 'equivocado', 'otro')),
+  resolucion VARCHAR(12) NOT NULL CHECK (resolucion IN ('descuento', 'reposicion')),
+  repuesto_el TIMESTAMP,   -- cuándo llegó la reposición (solo si la resolución es reposición)
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  nota TEXT
+);
+
+-- Los movimientos de stock de cada reclamo (la salida y, si corresponde, la reposición).
+ALTER TABLE movimientos ADD COLUMN reclamo_id INT REFERENCES reclamos(id);
+
 -- Datos de ejemplo
 INSERT INTO negocios (nombre, ciudad) VALUES ('Vinoteca de prueba', 'Tandil');
 

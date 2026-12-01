@@ -14,6 +14,12 @@ const estado = {
   categoriasGasto: [],
   balance: null,
   mesBalance: '',
+  proveedores: [],
+  pendientes: [],
+  compromisos: null,
+  comprasRecientes: [],
+  reclamos: [],
+  costos: [],
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -21,7 +27,7 @@ const dinero = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'AR
 const numero = new Intl.NumberFormat('es-AR');
 const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste' };
 const VISTAS = {
-  resumen: 'Resumen', ventas: 'Ventas', caja: 'Caja', balance: 'Balance',
+  resumen: 'Resumen', ventas: 'Ventas', caja: 'Caja', balance: 'Balance', proveedores: 'Proveedores',
   productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer',
 };
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
@@ -29,6 +35,28 @@ const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: '
 // Fecha y mes de hoy en Argentina, en el formato que usan los campos de fecha (2026-11-30 y 2026-11).
 const hoyArgentina = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
 const mesArgentina = () => hoyArgentina().slice(0, 7);
+
+// Días que faltan desde hoy hasta una fecha 'YYYY-MM-DD' (negativo si ya pasó).
+function diasHasta(fecha) {
+  const aDia = (texto) => Date.UTC(...texto.split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n))));
+  return Math.round((aDia(fecha) - aDia(hoyArgentina())) / 86400000);
+}
+
+// '2026-12-08' → 'mar 8/12'
+function fechaCorta(fecha) {
+  const [anio, mes, dia] = fecha.split('-').map(Number);
+  const nombreDia = new Date(anio, mes - 1, dia).toLocaleDateString('es-AR', { weekday: 'short' }).replace('.', '');
+  return `${nombreDia} ${dia}/${mes}`;
+}
+
+// Cómo se lee una fecha cercana: "hoy", "mañana", "en 3 días", "hace 2 días".
+function cuando(fecha) {
+  const dias = diasHasta(fecha);
+  if (dias === 0) return 'hoy';
+  if (dias === 1) return 'mañana';
+  if (dias === -1) return 'ayer';
+  return dias > 0 ? `en ${dias} días` : `hace ${-dias} días`;
+}
 
 // Evita que un nombre con símbolos raros (ej: <script>) se interprete como código.
 function esc(texto) {
@@ -80,7 +108,8 @@ function avisar(texto, esError = false) {
 // ---------- Carga de datos ----------
 
 async function cargarTodo() {
-  const [productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto] = await Promise.all([
+  const [productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto,
+    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos] = await Promise.all([
     api('/stock'),
     api('/movimientos?limite=100'),
     api('/resumen'),
@@ -89,8 +118,17 @@ async function cargarTodo() {
     api('/caja/hoy'),
     api(`/gastos?mes=${mesArgentina()}`),
     api('/categorias-gasto'),
+    api('/proveedores'),
+    api('/compras/pendientes'),
+    api('/compromisos'),
+    api('/compras/recientes'),
+    api('/reclamos'),
+    api('/costos'),
   ]);
-  Object.assign(estado, { productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto });
+  Object.assign(estado, {
+    productos, movimientos, resumen, ventasDias, ventas, caja, gastos, categoriasGasto,
+    proveedores, pendientes, compromisos, comprasRecientes, reclamos, costos,
+  });
   dibujar();
   await cargarBalance();
 }
@@ -110,6 +148,7 @@ function dibujar() {
   dibujarVentas();
   dibujarCaja();
   dibujarGastos();
+  dibujarProveedores();
   dibujarFormularios();
 }
 
@@ -166,7 +205,17 @@ function dibujarPestanas() {
 }
 
 // La barra muestra el stock como el nivel de una botella; la marca dorada es el mínimo.
-function filaProducto(p) {
+// Redondea un precio de venta igual que el servidor: desde $1.000, a los $100; abajo, a los $10.
+// Siempre para arriba (se resta un centavo para que un precio ya redondo, como 6.800, no suba a 6.900).
+const redondearPrecio = (precio) => {
+  const paso = precio >= 1000 ? 100 : 10;
+  return Math.ceil((precio - 0.01) / paso) * paso;
+};
+// Margen real entre costo y precio, en %, con un decimal.
+const margenDe = (costo, precio) => Math.round(((precio / costo) - 1) * 1000) / 10;
+const porcentaje = (n) => `${String(n).replace('.', ',')}%`;
+
+function filaProducto(p, completa = false) {
   const tope = Math.max(p.stock, p.stock_minimo * 2, 1);
   const lleno = (p.stock / tope) * 100;
   const minimo = (p.stock_minimo / tope) * 100;
@@ -184,8 +233,12 @@ function filaProducto(p) {
         </div>
       </td>
       <td class="num">${p.stock_minimo}</td>
+      ${completa ? `
+      <td class="num">${p.costo ? dinero.format(p.costo) : '—'}</td>
+      <td class="num">${p.costo ? porcentaje(margenDe(p.costo, p.precio)) : '—'}${p.margen !== null ? '<span class="sub">se mantiene</span>' : ''}</td>` : ''}
       <td class="num">${dinero.format(p.precio)}</td>
       <td>${bajo ? '<span class="estado estado-bajo">Reponer</span>' : '<span class="estado estado-ok">Bien</span>'}</td>
+      ${completa ? `<td class="num"><button class="btn-texto" data-editar-producto="${p.id}">Editar</button></td>` : ''}
     </tr>`;
 }
 
@@ -201,8 +254,9 @@ function dibujarTablas() {
     ? 'Ningún producto coincide con la búsqueda.'
     : 'Todavía no cargaste productos. Creá el primero desde Productos.';
 
-  $('#tabla-resumen').innerHTML = deLaCategoria.map(filaProducto).join('') || vacio(mensajeVacio);
-  $('#tabla-productos').innerHTML = visibles.map(filaProducto).join('') || vacio(mensajeVacio);
+  $('#tabla-resumen').innerHTML = deLaCategoria.map((p) => filaProducto(p)).join('') || vacio(mensajeVacio);
+  $('#tabla-productos').innerHTML = visibles.map((p) => filaProducto(p, true)).join('')
+    || `<tr><td colspan="8" class="vacio">${mensajeVacio}</td></tr>`;
   $('#conteo-stock').textContent = `${deLaCategoria.length} de ${estado.productos.length} productos`;
 }
 
@@ -360,6 +414,105 @@ function dibujarCategoriasGasto(elegida) {
   if (anterior) select.value = anterior;
 }
 
+// ---------- Proveedores ----------
+
+const FRECUENCIAS = { semanal: 'Cada semana', quincenal: 'Cada 2 semanas', mensual: 'Cada mes', sin_fijo: 'Sin día fijo' };
+const formaDePago = (dias) => (dias === 0 ? 'Al recibir' : `A ${dias} días`);
+const proveedorPorId = (id) => estado.proveedores.find((p) => p.id === id);
+
+function dibujarProveedores() {
+  dibujarAlertaPlata();
+  dibujarPedidos();
+  dibujarPendientes();
+  dibujarReclamos();
+
+  $('#tabla-proveedores').innerHTML = estado.proveedores.map((p) => `
+    <tr>
+      <td><strong class="celda-nombre">${esc(p.nombre)}</strong>${p.telefono ? `<span class="sub">${esc(p.telefono)}</span>` : ''}</td>
+      <td>${FRECUENCIAS[p.frecuencia]}</td>
+      <td>${p.proximo_pedido ? fechaCorta(p.proximo_pedido) : '—'}</td>
+      <td class="num">${p.monto_estimado != null ? dinero.format(p.monto_estimado) : '—'}</td>
+      <td>${formaDePago(p.dias_para_pagar)}</td>
+      <td class="num${p.deuda ? ' es-deuda' : ''}">${p.deuda ? dinero.format(p.deuda) : '—'}${p.a_favor ? `<span class="sub texto-a-favor">${dinero.format(p.a_favor)} a favor</span>` : ''}</td>
+      <td class="num"><button class="btn-texto" data-editar-proveedor="${p.id}">Editar</button></td>
+    </tr>`).join('')
+    || '<tr><td colspan="7" class="vacio">Todavía no cargaste proveedores. Empezá con el botón "Nuevo proveedor".</td></tr>';
+}
+
+function dibujarAlertaPlata() {
+  const c = estado.compromisos;
+  const panel = $('#alerta-plata');
+  panel.classList.toggle('es-peligro', !c.alcanza);
+  const sobra = c.promedio_semanal - c.a_pagar_7_dias;
+
+  if (c.a_pagar_7_dias === 0) {
+    $('#alerta-titulo').textContent = 'No tenés pagos a proveedores en los próximos 7 días.';
+  } else if (c.alcanza) {
+    $('#alerta-titulo').textContent = `Alcanza: te quedaría un margen de ${dinero.format(sobra)} esta semana.`;
+  } else {
+    $('#alerta-titulo').textContent = `Ojo: esta semana tenés que pagar ${dinero.format(-sobra)} más de lo que entra en promedio.`;
+  }
+  const partes = [];
+  if (c.compras_7_dias) partes.push(`${dinero.format(c.compras_7_dias)} de compras que ya llegaron`);
+  if (c.estimados_7_dias) partes.push(`${dinero.format(c.estimados_7_dias)} estimados de pedidos que vienen`);
+  $('#alerta-detalle').textContent = partes.length
+    ? `En los próximos 7 días: ${partes.join(' y ')}. Lo que entra se calcula con el promedio de ventas de las últimas 4 semanas.`
+    : 'Lo que entra se calcula con el promedio de ventas de las últimas 4 semanas.';
+
+  const maximo = Math.max(c.a_pagar_7_dias, c.promedio_semanal, 1);
+  $('#barra-pagar').style.width = `${(c.a_pagar_7_dias / maximo) * 100}%`;
+  $('#barra-entra').style.width = `${(c.promedio_semanal / maximo) * 100}%`;
+  $('#alerta-pagar').textContent = dinero.format(c.a_pagar_7_dias);
+  $('#alerta-entra').textContent = dinero.format(c.promedio_semanal);
+}
+
+function dibujarPedidos() {
+  const conFecha = estado.proveedores
+    .filter((p) => p.proximo_pedido)
+    .sort((a, b) => a.proximo_pedido.localeCompare(b.proximo_pedido));
+  $('#lista-pedidos').innerHTML = conFecha.map((p) => {
+    const dias = diasHasta(p.proximo_pedido);
+    const etiqueta = dias < 0 ? `atrasado ${-dias} ${dias === -1 ? 'día' : 'días'}` : cuando(p.proximo_pedido);
+    return `
+      <li class="item">
+        <span class="fecha-pedido${dias <= 0 ? ' es-hoy' : ''}${dias < 0 ? ' es-atrasado' : ''}">
+          <strong>${fechaCorta(p.proximo_pedido).split(' ')[1]}</strong>${fechaCorta(p.proximo_pedido).split(' ')[0]}
+        </span>
+        <div class="item-texto">
+          <strong>${esc(p.nombre)}</strong>
+          <span class="sub">${etiqueta}${p.monto_estimado ? ` · unos ${dinero.format(p.monto_estimado)}` : ''} · ${formaDePago(p.dias_para_pagar).toLowerCase()}</span>
+        </div>
+        <div class="item-botones">
+          <button class="btn btn-claro btn-chico" data-recibir="${p.id}">Llegó</button>
+          <button class="btn-texto" data-saltar="${p.id}" title="Esta vez no se pide: pasa a la fecha siguiente">Saltar</button>
+        </div>
+      </li>`;
+  }).join('') || '<li class="vacio">Cuando cargues proveedores con día fijo, acá vas a ver qué pedido toca cada día.</li>';
+}
+
+function dibujarPendientes() {
+  const total = estado.pendientes.reduce((suma, c) => suma + c.total - c.descuento, 0);
+  $('#deuda-total').textContent = total ? `${dinero.format(total)} en total` : '';
+  $('#lista-pendientes').innerHTML = estado.pendientes.map((c) => {
+    const dias = c.dias_para_vencer;
+    const vence = dias < 0 ? `venció ${cuando(c.vence)}` : `vence ${cuando(c.vence)} (${fechaCorta(c.vence)})`;
+    const detalle = (c.items || []).map((i) => `${i.cantidad} ${esc(i.nombre)}`).join(', ');
+    return `
+      <li class="item">
+        <div class="item-texto">
+          <strong>${esc(c.proveedor)} <span class="apagado">· compra #${c.id}</span></strong>
+          <span class="sub ${dias < 0 ? 'texto-vencido' : dias <= 3 ? 'texto-por-vencer' : ''}">${vence}</span>
+          <span class="sub detalle-compra" title="${detalle}">${detalle}</span>
+        </div>
+        <span class="monto-item">
+          <strong>${dinero.format(c.total - c.descuento)}</strong>
+          ${c.a_favor ? `<span class="sub texto-a-favor">− ${dinero.format(Math.min(c.a_favor, c.total - c.descuento))} a favor</span>` : ''}
+        </span>
+        <button class="btn btn-claro btn-chico" data-pagar="${c.id}">Pagar</button>
+      </li>`;
+  }).join('') || '<li class="vacio">No le debés nada a ningún proveedor.</li>';
+}
+
 // ---------- Balance ----------
 
 function variacion(actual, anterior) {
@@ -430,7 +583,7 @@ function dibujarBalance() {
 }
 
 function dibujarFormularios() {
-  for (const select of [$('#venta-producto'), $('#entrada-producto')]) {
+  for (const select of [$('#venta-producto'), $('#entrada-producto'), $('#compra-producto')]) {
     const elegido = select.value;
     select.innerHTML = estado.productos
       .map((p) => `<option value="${p.id}">${esc(p.nombre)} (hay ${p.stock})</option>`)
@@ -459,9 +612,29 @@ window.addEventListener('hashchange', mostrarVista);
 
 // ---------- Ventanas y botones ----------
 
-function abrirDialogo(id) {
+function abrirDialogo(id, extra = {}) {
   const dialogo = document.getElementById(id);
   dialogo.querySelector('.dialogo-error').textContent = '';
+  if (id === 'dialogo-proveedor') prepararProveedor(extra.proveedorId ? proveedorPorId(extra.proveedorId) : null);
+  if (id === 'dialogo-compra') prepararCompra(extra.proveedorId);
+  if (id === 'dialogo-producto') prepararProducto(extra.productoId ? productoPorId(extra.productoId) : null);
+  if (id === 'dialogo-reclamo') prepararReclamo();
+  if (id === 'dialogo-pago') {
+    const compra = estado.pendientes.find((c) => c.id === extra.compraId);
+    $('#pago-compra-id').value = compra.id;
+    const resta = compra.total - compra.descuento;
+    const aFavor = Math.min(compra.a_favor, resta);
+    $('#pago-detalle').innerHTML = aFavor
+      ? `Compra #${compra.id} a <strong>${esc(compra.proveedor)}</strong>.
+         <dl class="cuenta cuenta-pago">
+           <div><dt>Total de la compra</dt><dd>${dinero.format(resta)}</dd></div>
+           <div><dt>Saldo a favor (reclamos)</dt><dd>− ${dinero.format(aFavor)}</dd></div>
+           <div class="cuenta-total"><dt>Pagás</dt><dd>${dinero.format(resta - aFavor)}</dd></div>
+         </dl>`
+      : `Compra #${compra.id} a <strong>${esc(compra.proveedor)}</strong> por <strong>${dinero.format(resta)}</strong>.`;
+    $('#pago-medio').closest('form').querySelector('label[for="pago-medio"]').hidden = resta - aFavor <= 0;
+    $('#pago-medio').hidden = resta - aFavor <= 0;
+  }
   if (id === 'dialogo-venta') dibujarCarrito();
   if (id === 'dialogo-gasto') {
     dibujarCategoriasGasto();
@@ -503,6 +676,24 @@ document.addEventListener('click', (evento) => {
     dibujarPestanas();
     dibujarTablas();
   }
+
+  const editar = objetivo.closest('[data-editar-proveedor]');
+  if (editar) abrirDialogo('dialogo-proveedor', { proveedorId: Number(editar.dataset.editarProveedor) });
+
+  const recibir = objetivo.closest('[data-recibir]');
+  if (recibir) abrirDialogo('dialogo-compra', { proveedorId: Number(recibir.dataset.recibir) });
+
+  const pagar = objetivo.closest('[data-pagar]');
+  if (pagar) abrirDialogo('dialogo-pago', { compraId: Number(pagar.dataset.pagar) });
+
+  const editarProducto = objetivo.closest('[data-editar-producto]');
+  if (editarProducto) abrirDialogo('dialogo-producto', { productoId: Number(editarProducto.dataset.editarProducto) });
+
+  const reposicion = objetivo.closest('[data-reposicion]');
+  if (reposicion) recibirReposicion(Number(reposicion.dataset.reposicion), reposicion);
+
+  const saltar = objetivo.closest('[data-saltar]');
+  if (saltar) saltarPedido(Number(saltar.dataset.saltar));
 
   const borrarGasto = objetivo.closest('[data-borrar-gasto]');
   if (borrarGasto) borrarUnGasto(Number(borrarGasto.dataset.borrarGasto), borrarGasto);
@@ -548,13 +739,86 @@ conectarFormulario('form-entrada', '/entradas', () => ({
   cantidad: Number($('#entrada-cantidad').value),
 }));
 
-conectarFormulario('form-producto', '/productos', () => ({
-  nombre: $('#nuevo-nombre').value,
-  categoria: $('#nuevo-categoria').value,
-  precioVenta: Number($('#nuevo-precio').value),
-  stockMinimo: Number($('#nuevo-minimo').value),
-  precioCosto: $('#nuevo-costo').value === '' ? null : Number($('#nuevo-costo').value),
-}));
+// ---------- Productos: alta y edición, con margen ----------
+
+function prepararProducto(producto) {
+  $('#titulo-producto').textContent = producto ? 'Editar producto' : 'Nuevo producto';
+  $('#btn-guardar-producto').textContent = producto ? 'Guardar cambios' : 'Crear producto';
+  $('#producto-id').value = producto ? producto.id : '';
+  $('#nuevo-nombre').value = producto ? producto.nombre : '';
+  $('#nuevo-categoria').value = producto?.categoria || '';
+  $('#nuevo-costo').value = producto?.costo ?? '';
+  $('#nuevo-precio').value = producto ? producto.precio : '';
+  $('#nuevo-margen').value = producto?.costo ? margenDe(producto.costo, producto.precio) : '';
+  $('#mantener-margen').checked = producto ? producto.margen !== null : false;
+  $('#nuevo-minimo').value = producto ? producto.stock_minimo : 0;
+  dibujarAyudaPrecio();
+}
+
+const numeroDe = (selector) => ($(selector).value === '' ? null : Number($(selector).value));
+
+// Costo + margen → precio. Si se escribe el precio a mano, se recalcula el margen.
+$('#nuevo-costo').addEventListener('input', () => {
+  const costo = numeroDe('#nuevo-costo');
+  const margen = numeroDe('#nuevo-margen');
+  const precio = numeroDe('#nuevo-precio');
+  if (costo > 0 && margen !== null) $('#nuevo-precio').value = redondearPrecio(costo * (1 + margen / 100));
+  else if (costo > 0 && precio > 0) $('#nuevo-margen').value = margenDe(costo, precio);
+  dibujarAyudaPrecio();
+});
+$('#nuevo-margen').addEventListener('input', () => {
+  const costo = numeroDe('#nuevo-costo');
+  const margen = numeroDe('#nuevo-margen');
+  if (costo > 0 && margen !== null) $('#nuevo-precio').value = redondearPrecio(costo * (1 + margen / 100));
+  dibujarAyudaPrecio();
+});
+$('#nuevo-precio').addEventListener('input', () => {
+  const costo = numeroDe('#nuevo-costo');
+  const precio = numeroDe('#nuevo-precio');
+  if (costo > 0 && precio > 0) $('#nuevo-margen').value = margenDe(costo, precio);
+  dibujarAyudaPrecio();
+});
+
+function dibujarAyudaPrecio() {
+  const costo = numeroDe('#nuevo-costo');
+  const precio = numeroDe('#nuevo-precio');
+  const conCosto = costo > 0 && precio > 0;
+  $('#bloque-mantener').hidden = !(costo > 0);
+  $('#precio-ayuda').textContent = conCosto
+    ? `Ganás ${dinero.format(precio - costo)} por unidad (${porcentaje(margenDe(costo, precio))} sobre el costo).`
+    : 'Poné el costo y el margen y el precio se calcula solo (redondeado para arriba). También podés escribir el precio a mano.';
+  $('#precio-ayuda').classList.toggle('es-perdida', conCosto && precio < costo);
+}
+
+$('#form-producto').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const formulario = evento.target;
+  const boton = formulario.querySelector('[type="submit"]');
+  const id = $('#producto-id').value;
+  const costo = numeroDe('#nuevo-costo');
+  const margen = numeroDe('#nuevo-margen');
+  boton.disabled = true;
+  try {
+    const datos = await api(id ? `/productos/${id}` : '/productos', {
+      method: id ? 'PUT' : 'POST',
+      body: JSON.stringify({
+        nombre: $('#nuevo-nombre').value,
+        categoria: $('#nuevo-categoria').value,
+        precioVenta: Number($('#nuevo-precio').value),
+        stockMinimo: Number($('#nuevo-minimo').value),
+        precioCosto: costo,
+        margen: $('#mantener-margen').checked && costo > 0 && margen !== null ? margen : null,
+      }),
+    });
+    formulario.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
 
 // ---------- Gastos y cierre de caja ----------
 
@@ -726,6 +990,393 @@ $('#form-cierre').addEventListener('submit', async (evento) => {
     await cargarTodo();
   } catch (error) {
     formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+// ---------- Proveedores: alta y edición ----------
+
+function prepararProveedor(proveedor) {
+  $('#titulo-proveedor').textContent = proveedor ? 'Editar proveedor' : 'Nuevo proveedor';
+  $('#btn-guardar-proveedor').textContent = proveedor ? 'Guardar cambios' : 'Crear proveedor';
+  $('#proveedor-id').value = proveedor ? proveedor.id : '';
+  $('#proveedor-nombre').value = proveedor ? proveedor.nombre : '';
+  $('#proveedor-telefono').value = proveedor?.telefono || '';
+  $('#proveedor-frecuencia').value = proveedor ? proveedor.frecuencia : 'semanal';
+  $('#proveedor-proximo').value = proveedor?.proximo_pedido || hoyArgentina();
+  $('#proveedor-estimado').value = proveedor?.monto_estimado ?? '';
+  $('#proveedor-dias').value = proveedor ? proveedor.dias_para_pagar : 0;
+  mostrarProximo();
+}
+
+// "Sin día fijo" no necesita fecha de próximo pedido.
+function mostrarProximo() {
+  const fijo = $('#proveedor-frecuencia').value !== 'sin_fijo';
+  $('#bloque-proximo').hidden = !fijo;
+  $('#proveedor-proximo').required = fijo;
+}
+$('#proveedor-frecuencia').addEventListener('change', mostrarProximo);
+
+$('#form-proveedor').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const formulario = evento.target;
+  const boton = formulario.querySelector('[type="submit"]');
+  const id = $('#proveedor-id').value;
+  boton.disabled = true;
+  try {
+    const datos = await api(id ? `/proveedores/${id}` : '/proveedores', {
+      method: id ? 'PUT' : 'POST',
+      body: JSON.stringify({
+        nombre: $('#proveedor-nombre').value,
+        telefono: $('#proveedor-telefono').value,
+        frecuencia: $('#proveedor-frecuencia').value,
+        proximoPedido: $('#proveedor-proximo').value,
+        montoEstimado: $('#proveedor-estimado').value,
+        diasParaPagar: Number($('#proveedor-dias').value),
+      }),
+    });
+    formulario.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+async function saltarPedido(id) {
+  try {
+    const datos = await api(`/proveedores/${id}/saltar`, { method: 'POST' });
+    avisar(`${datos.mensaje}: el próximo queda para el ${fechaCorta(datos.proximoPedido)}.`);
+    await cargarTodo();
+  } catch (error) {
+    avisar(error.message, true);
+  }
+}
+
+// ---------- Recibir mercadería (compra a un proveedor) ----------
+
+const compra = { items: [] };
+const totalCompra = () => centavos(compra.items.reduce((suma, i) => suma + i.cantidad * i.costo, 0));
+const errorCompra = (texto) => { $('#form-compra .dialogo-error').textContent = texto; };
+
+for (const select of [$('#compra-medio'), $('#pago-medio')]) {
+  select.innerHTML = Object.entries(MEDIOS).map(([valor, nombre]) => `<option value="${valor}">${nombre}</option>`).join('');
+}
+
+function prepararCompra(proveedorId) {
+  const select = $('#compra-proveedor');
+  select.innerHTML = estado.proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('');
+  if (proveedorId) select.value = proveedorId;
+  compra.items = [];
+  $('#compra-nota').value = '';
+  $('#compra-cantidad').value = 1;
+  ponerCostoSugerido();
+  cambioDeProveedor();
+  dibujarCompra();
+  if (!estado.proveedores.length) errorCompra('Primero cargá un proveedor con el botón "Nuevo proveedor".');
+}
+
+// El costo se completa con el último precio al que se compró ese producto.
+// Lo último que se le pagó a este proveedor por este producto.
+const ultimoCosto = (proveedorId, productoId) => estado.costos
+  .find((c) => c.proveedor_id === proveedorId && c.producto_id === productoId);
+
+// El costo se completa con lo que se pagó la última vez a este proveedor (o, si nunca se le compró, el costo del producto).
+function ponerCostoSugerido() {
+  const producto = productoPorId(Number($('#compra-producto').value));
+  const ultimo = ultimoCosto(Number($('#compra-proveedor').value), producto?.id);
+  $('#compra-costo').value = ultimo?.costo ?? producto?.costo ?? '';
+  dibujarAyudaCosto();
+}
+
+// Contra qué costo se compara: la última compra a este proveedor, o el costo cargado en el producto.
+function costoAnterior(producto) {
+  const proveedor = proveedorPorId(Number($('#compra-proveedor').value));
+  const ultimo = proveedor && ultimoCosto(proveedor.id, producto.id);
+  if (ultimo) return { costo: ultimo.costo, texto: `La última compra a ${proveedor.nombre} (${fechaCorta(ultimo.fecha)}) fue a` };
+  if (producto.costo) return { costo: producto.costo, texto: 'Antes costaba' };
+  return null;
+}
+$('#compra-producto').addEventListener('change', ponerCostoSugerido);
+$('#compra-costo').addEventListener('input', dibujarAyudaCosto);
+
+// Compara el costo nuevo con el anterior y muestra cómo queda el precio de venta.
+function dibujarAyudaCosto() {
+  const producto = productoPorId(Number($('#compra-producto').value));
+  const costo = Number($('#compra-costo').value);
+  const ayuda = $('#compra-costo-ayuda');
+  ayuda.className = 'ayuda-campo ayuda-costo';
+  if (!producto || !(costo > 0)) {
+    ayuda.textContent = '';
+    return;
+  }
+  const partes = [];
+  const anterior = costoAnterior(producto);
+  if (anterior && costo !== anterior.costo) {
+    const cambio = margenDe(anterior.costo, costo);
+    partes.push(`${anterior.texto} ${dinero.format(anterior.costo)}: ${cambio > 0 ? 'subió' : 'bajó'} ${porcentaje(Math.abs(cambio))}.`);
+    ayuda.classList.add(cambio > 0 ? 'es-suba' : 'es-baja');
+  } else if (anterior) {
+    partes.push(`${anterior.texto} el mismo costo.`);
+  }
+  if (producto.margen !== null) {
+    const nuevo = redondearPrecio(costo * (1 + producto.margen / 100));
+    partes.push(nuevo === producto.precio
+      ? `El precio de venta sigue en ${dinero.format(nuevo)}.`
+      : `El precio de venta pasa de ${dinero.format(producto.precio)} a ${dinero.format(nuevo)} (mantiene ${porcentaje(producto.margen)}).`);
+  } else {
+    const margen = margenDe(costo, producto.precio);
+    partes.push(`El precio de venta queda en ${dinero.format(producto.precio)}: te deja ${porcentaje(margen)} de margen.`);
+    if (margen < 0) ayuda.classList.add('es-perdida');
+  }
+  ayuda.textContent = partes.join(' ');
+}
+
+// Si el proveedor se paga al recibir, ya viene tildado "La pago ahora".
+function cambioDeProveedor() {
+  const proveedor = proveedorPorId(Number($('#compra-proveedor').value));
+  $('#compra-pagar-ahora').checked = proveedor ? proveedor.dias_para_pagar === 0 : true;
+  dibujarPagoCompra();
+  ponerCostoSugerido();
+}
+$('#compra-proveedor').addEventListener('change', cambioDeProveedor);
+$('#compra-pagar-ahora').addEventListener('change', dibujarPagoCompra);
+
+function dibujarPagoCompra() {
+  const proveedor = proveedorPorId(Number($('#compra-proveedor').value));
+  const ahora = $('#compra-pagar-ahora').checked;
+  $('#compra-medio').hidden = !ahora;
+  if (ahora && proveedor?.a_favor) {
+    $('#compra-vence').textContent = `Tenés ${dinero.format(proveedor.a_favor)} a favor con este proveedor por reclamos: se descuentan del pago.`;
+  } else if (ahora || !proveedor) {
+    $('#compra-vence').textContent = 'Se registra como gasto de Mercadería y lo vas a ver en Caja y en Balance.';
+  } else {
+    const vence = new Date();
+    vence.setDate(vence.getDate() + proveedor.dias_para_pagar);
+    const fecha = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(vence);
+    $('#compra-vence').textContent = `Queda en "Compras a pagar" hasta el ${fechaCorta(fecha)} (${proveedor.dias_para_pagar} días).`;
+  }
+}
+
+$('#btn-agregar-compra').addEventListener('click', () => {
+  const productoId = Number($('#compra-producto').value);
+  const cantidad = Number($('#compra-cantidad').value);
+  const costo = Number($('#compra-costo').value);
+  if (!productoId) return errorCompra('Elegí un producto.');
+  if (!Number.isInteger(cantidad) || cantidad < 1) return errorCompra('La cantidad tiene que ser un número entero mayor a 0.');
+  if (!(costo > 0)) return errorCompra('Poné cuánto te cobró el proveedor cada unidad.');
+  const anterior = costoAnterior(productoPorId(productoId));
+  const existente = compra.items.find((i) => i.productoId === productoId);
+  if (existente) {
+    existente.cantidad += cantidad;
+    existente.costo = costo;
+  } else {
+    compra.items.push({ productoId, cantidad, costo, antes: anterior?.costo ?? null });
+  }
+  errorCompra('');
+  $('#compra-cantidad').value = 1;
+  dibujarCompra();
+});
+
+// "antes $4.500, +33,3%" al lado de cada producto de la compra.
+function cambioDeCosto(item) {
+  if (!item.antes || item.antes === item.costo) return '';
+  const cambio = margenDe(item.antes, item.costo);
+  return ` <span class="cambio-costo ${cambio > 0 ? 'es-suba' : 'es-baja'}">antes ${dinero.format(item.antes)}, ${cambio > 0 ? '+' : '−'}${porcentaje(Math.abs(cambio))}</span>`;
+}
+
+function dibujarCompra() {
+  $('#compra-vacia').hidden = compra.items.length > 0;
+  $('#compra-items').innerHTML = compra.items.map((item, indice) => {
+    const producto = productoPorId(item.productoId);
+    return `
+      <li class="compra-item">
+        <span>${esc(producto ? producto.nombre : 'Producto')}<span class="sub">${item.cantidad} × ${dinero.format(item.costo)}${cambioDeCosto(item)}</span></span>
+        <span class="carrito-subtotal">${dinero.format(item.cantidad * item.costo)}</span>
+        <button type="button" class="btn-quitar" data-quitar-compra="${indice}" aria-label="Quitar ${esc(producto?.nombre || '')}">×</button>
+      </li>`;
+  }).join('');
+  $('#compra-total').textContent = dinero.format(totalCompra());
+}
+
+$('#compra-items').addEventListener('click', (evento) => {
+  const boton = evento.target.closest('[data-quitar-compra]');
+  if (!boton) return;
+  compra.items.splice(Number(boton.dataset.quitarCompra), 1);
+  dibujarCompra();
+});
+
+$('#form-compra').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  if (!compra.items.length) return errorCompra('Agregá al menos un producto con el botón "Agregar".');
+  const boton = evento.target.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const pagarAhora = $('#compra-pagar-ahora').checked;
+    const datos = await api('/compras', {
+      method: 'POST',
+      body: JSON.stringify({
+        proveedorId: Number($('#compra-proveedor').value),
+        items: compra.items.map(({ productoId, cantidad, costo }) => ({ productoId, cantidad, costo })),
+        pagarAhora,
+        medio: pagarAhora ? $('#compra-medio').value : undefined,
+        nota: $('#compra-nota').value,
+      }),
+    });
+    evento.target.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    errorCompra(error.message);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+// ---------- Reclamos a proveedores ----------
+
+const MOTIVOS = { roto: 'llegó roto', vencido: 'vencido', falto: 'faltó', equivocado: 'equivocado', otro: 'otro motivo' };
+
+function dibujarReclamos() {
+  $('#lista-reclamos').innerHTML = estado.reclamos.slice(0, 8).map((r) => {
+    let estadoReclamo;
+    if (r.resolucion === 'descuento') {
+      estadoReclamo = `<span class="sub texto-a-favor">${dinero.format(r.monto)} a favor</span>`;
+    } else if (r.repuesto_el) {
+      estadoReclamo = `<span class="sub">Repuesto el ${fechaCorta(r.repuesto_el)}</span>`;
+    } else {
+      estadoReclamo = `<button class="btn btn-claro btn-chico" data-reposicion="${r.id}">Llegó la reposición</button>`;
+    }
+    return `
+      <li class="item">
+        <div class="item-texto">
+          <strong>${r.cantidad} ${esc(r.producto)} <span class="apagado">· ${MOTIVOS[r.motivo]}</span></strong>
+          <span class="sub">${esc(r.proveedor)} · compra #${r.compra_id} · ${fechaCorta(r.fecha)}${r.resolucion === 'reposicion' && !r.repuesto_el ? ' · esperando reposición' : ''}</span>
+        </div>
+        ${estadoReclamo}
+      </li>`;
+  }).join('') || '<li class="vacio">Si llega algo roto, vencido o de menos, registralo acá.</li>';
+}
+
+function prepararReclamo() {
+  const conCompras = estado.proveedores.filter((p) => estado.comprasRecientes.some((c) => c.proveedor_id === p.id));
+  $('#reclamo-proveedor').innerHTML = conCompras.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('');
+  $('#reclamo-nota').value = '';
+  $('#reclamo-cantidad').value = 1;
+  $('#reclamo-motivo').value = 'roto';
+  document.querySelector('input[name="resolucion"][value="descuento"]').checked = true;
+  dibujarComprasReclamo();
+  if (!conCompras.length) {
+    $('#form-reclamo .dialogo-error').textContent = 'Todavía no hay compras recibidas en los últimos 60 días para reclamar.';
+  }
+}
+
+function dibujarComprasReclamo() {
+  const proveedorId = Number($('#reclamo-proveedor').value);
+  const compras = estado.comprasRecientes.filter((c) => c.proveedor_id === proveedorId);
+  $('#reclamo-compra').innerHTML = compras
+    .map((c) => `<option value="${c.id}">Compra #${c.id} del ${fechaCorta(c.fecha)} · ${dinero.format(c.total)}${c.pagada ? ' · pagada' : ''}</option>`)
+    .join('');
+  dibujarProductosReclamo();
+}
+
+function dibujarProductosReclamo() {
+  const compraElegida = estado.comprasRecientes.find((c) => c.id === Number($('#reclamo-compra').value));
+  const items = compraElegida?.items || [];
+  $('#reclamo-producto').innerHTML = items.map((i) => {
+    const quedan = i.cantidad - i.reclamado;
+    return `<option value="${i.producto_id}"${quedan ? '' : ' disabled'}>${esc(i.nombre)} · llegaron ${i.cantidad}${i.reclamado ? `, reclamaste ${i.reclamado}` : ''}</option>`;
+  }).join('');
+  const primeraDisponible = $('#reclamo-producto').querySelector('option:not([disabled])');
+  if (primeraDisponible) $('#reclamo-producto').value = primeraDisponible.value;
+  dibujarValorReclamo();
+}
+
+function dibujarValorReclamo() {
+  const compraElegida = estado.comprasRecientes.find((c) => c.id === Number($('#reclamo-compra').value));
+  const item = compraElegida?.items.find((i) => i.producto_id === Number($('#reclamo-producto').value));
+  const cantidad = Number($('#reclamo-cantidad').value) || 0;
+  const resolucion = document.querySelector('input[name="resolucion"]:checked').value;
+  const texto = $('#reclamo-valor');
+  texto.classList.remove('es-error');
+  if (!item || cantidad < 1) {
+    texto.textContent = '';
+    return;
+  }
+  const disponible = item.cantidad - item.reclamado;
+  if (cantidad > disponible) {
+    texto.classList.add('es-error');
+    texto.textContent = `En esta compra llegaron ${item.cantidad} ${item.nombre}${item.reclamado ? ` y ya reclamaste ${item.reclamado}` : ''}: podés reclamar hasta ${disponible}. Si la caja era más grande, fijate si es otra compra.`;
+    return;
+  }
+  const valor = dinero.format(cantidad * item.costo);
+  $('#reclamo-valor').textContent = resolucion === 'descuento'
+    ? `${cantidad} × ${dinero.format(item.costo)} = ${valor} a favor con este proveedor.`
+    : `Salen ${cantidad} del stock ahora y vuelven cuando el proveedor los traiga (valen ${valor}).`;
+}
+
+$('#reclamo-proveedor').addEventListener('change', dibujarComprasReclamo);
+$('#reclamo-compra').addEventListener('change', dibujarProductosReclamo);
+$('#reclamo-producto').addEventListener('change', dibujarValorReclamo);
+$('#reclamo-cantidad').addEventListener('input', dibujarValorReclamo);
+document.querySelectorAll('input[name="resolucion"]').forEach((r) => r.addEventListener('change', dibujarValorReclamo));
+
+$('#form-reclamo').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const formulario = evento.target;
+  const boton = formulario.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const datos = await api('/reclamos', {
+      method: 'POST',
+      body: JSON.stringify({
+        compraId: Number($('#reclamo-compra').value),
+        productoId: Number($('#reclamo-producto').value),
+        cantidad: Number($('#reclamo-cantidad').value),
+        motivo: $('#reclamo-motivo').value,
+        resolucion: document.querySelector('input[name="resolucion"]:checked').value,
+        nota: $('#reclamo-nota').value,
+      }),
+    });
+    formulario.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    formulario.querySelector('.dialogo-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+async function recibirReposicion(id, boton) {
+  boton.disabled = true;
+  try {
+    const datos = await api(`/reclamos/${id}/reposicion`, { method: 'POST' });
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    avisar(error.message, true);
+    boton.disabled = false;
+  }
+}
+
+$('#form-pago').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const boton = evento.target.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const datos = await api(`/compras/${$('#pago-compra-id').value}/pagar`, {
+      method: 'POST',
+      body: JSON.stringify({ medio: $('#pago-medio').value }),
+    });
+    evento.target.closest('dialog').close();
+    avisar(`${datos.mensaje}.`);
+    await cargarTodo();
+  } catch (error) {
+    evento.target.querySelector('.dialogo-error').textContent = error.message;
   } finally {
     boton.disabled = false;
   }

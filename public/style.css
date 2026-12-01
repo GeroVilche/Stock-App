@@ -361,7 +361,7 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- Tablas ---------- */
 
-.tabla-desplazable { margin: 0 -1.25rem; overflow-x: auto; }
+.tabla-desplazable { position: relative; margin: 0 -1.25rem; overflow-x: auto; }
 .tabla {
   width: 100%;
   border-collapse: collapse;
@@ -819,6 +819,155 @@ button, input, select { font: inherit; color: inherit; }
 .billete-subtotal { color: var(--apagado); font-size: 0.8rem; text-align: right; font-variant-numeric: tabular-nums; }
 .billete-sueltos { grid-column: 1 / -1; grid-template-columns: 1fr 8rem; margin-top: 0.35rem; }
 
+/* ---------- Proveedores ---------- */
+
+/* Aviso de si alcanza la plata: verde si alcanza, bordó si no. */
+.alerta-plata {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: center;
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid #c9dccd;
+  border-left: 4px solid var(--botella);
+  border-radius: 12px;
+  background: var(--botella-suave);
+}
+.alerta-plata h2 { font-size: 1rem; color: var(--botella); }
+.alerta-plata p { margin: 0.3rem 0 0; color: var(--apagado); font-size: 0.85rem; }
+.alerta-plata.es-peligro { border-color: #e3c2c8; border-left-color: var(--vino); background: var(--vino-suave); }
+.alerta-plata.es-peligro h2 { color: var(--vino); }
+.alerta-barras { display: grid; gap: 0.5rem; }
+.alerta-fila {
+  display: grid;
+  grid-template-columns: 8.5rem 1fr 6.5rem;
+  gap: 0.6rem;
+  align-items: center;
+  font-size: 0.82rem;
+}
+.alerta-fila strong { text-align: right; font-variant-numeric: tabular-nums; }
+.alerta-barra { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.7); }
+.alerta-barra .relleno { display: block; height: 100%; border-radius: 4px; transition: width 300ms ease; }
+.relleno.pagar { background: var(--vino); }
+.relleno.entra { background: var(--botella); }
+
+.botones-cabecera { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.celda-nombre { font-weight: 500; }
+.tabla .es-deuda { color: var(--vino); font-weight: 600; }
+
+/* Fecha del pedido como un taco de almanaque. */
+.fecha-pedido {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  color: var(--apagado);
+  font-size: 0.68rem;
+  line-height: 1.05;
+}
+.fecha-pedido strong { color: var(--tinta); font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+.fecha-pedido.es-hoy { border-color: var(--laton); background: #f8efdc; }
+.fecha-pedido.es-atrasado { border-color: var(--vino); background: var(--vino-suave); }
+.fecha-pedido.es-atrasado strong { color: var(--vino); }
+.item-botones { display: flex; align-items: center; gap: 0.6rem; }
+.monto-item { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.monto-item .sub { font-size: 0.75rem; }
+.texto-a-favor { color: var(--botella); font-weight: 600; }
+.texto-vencido { color: var(--vino); font-weight: 600; }
+.texto-por-vencer { color: #8a6a24; font-weight: 600; }
+.detalle-compra { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Ventanas de proveedor, compra y pago */
+.ayuda-campo { margin: 0.4rem 0 0; color: var(--apagado); font-size: 0.8rem; }
+.dialogo [hidden] { display: none; }
+.agregar-compra {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 110px auto;
+  gap: 0.5rem;
+  align-items: end;
+}
+.agregar-compra .btn { height: 42px; }
+.compra-item {
+  display: grid;
+  grid-template-columns: 1fr auto 28px;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--linea);
+}
+.pago-compra {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.4rem 1rem;
+  align-items: center;
+  margin-top: 1rem;
+}
+.pago-compra .ayuda-campo { grid-column: 1 / -1; margin: 0; }
+.dialogo label.casilla {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.dialogo .casilla input { width: 18px; height: 18px; accent-color: var(--vino); }
+.pago-detalle { margin: -0.5rem 0 0.25rem; }
+
+/* Producto: costo, margen y precio */
+.tres-columnas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; }
+.ayuda-campo.es-perdida { color: var(--vino); font-weight: 600; }
+.dialogo label.casilla-margen {
+  align-items: flex-start;
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: #fbf7f7;
+  font-size: 0.82rem;
+  font-weight: 400;
+  line-height: 1.35;
+}
+.dialogo .casilla-margen input { flex-shrink: 0; margin-top: 1px; }
+
+/* Ayuda del costo al recibir mercadería */
+.ayuda-costo:empty { display: none; }
+.ayuda-costo.es-suba { color: #8a6a24; }
+.ayuda-costo.es-baja { color: var(--botella); }
+
+/* Pago con saldo a favor */
+.cuenta-pago { margin-top: 0.75rem; }
+.cuenta-pago .cuenta-total dd { font-size: 1.3rem; }
+
+/* Reclamo */
+.columnas-producto { grid-template-columns: 1fr 90px; }
+.opciones-resolucion { display: grid; gap: 0.5rem; margin: 1rem 0 0; padding: 0; border: none; }
+.opciones-resolucion legend { margin-bottom: 0.4rem; font-size: 0.85rem; font-weight: 500; }
+.dialogo label.opcion {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.dialogo .opcion input { width: 16px; height: 16px; margin-top: 3px; flex-shrink: 0; accent-color: var(--vino); }
+.dialogo .opcion strong { font-weight: 600; }
+.opcion:has(input:checked) { border-color: var(--vino); background: #fbf3f4; }
+.reclamo-valor { margin: 0.75rem 0 0; font-weight: 600; }
+.reclamo-valor:empty { display: none; }
+.reclamo-valor.es-error { color: var(--vino); font-weight: 500; }
+.cambio-costo { font-weight: 600; }
+.cambio-costo.es-suba { color: #8a6a24; }
+.cambio-costo.es-baja { color: var(--botella); }
+
 /* ---------- Balance ---------- */
 
 .selector-mes {
@@ -884,10 +1033,14 @@ button, input, select { font: inherit; color: inherit; }
 #bal-medios .barra-relleno { background: var(--botella); }
 .panel-texto-final { margin: 0.75rem 0 0; font-size: 0.85rem; }
 
+/* Las columnas de las grillas pueden achicarse: si no, una tabla ancha estira la página. */
+.grilla-resumen > *, .grilla-ventas > *, .grilla-caja > *, .grilla-balance > * { min-width: 0; }
+
 /* ---------- Pantallas más chicas ---------- */
 
 @media (max-width: 1100px) {
   .grilla-resumen, .grilla-ventas, .grilla-caja, .grilla-balance { grid-template-columns: 1fr; }
+  .alerta-plata { grid-template-columns: 1fr; }
   .indicadores.indicadores-3 { grid-template-columns: 1fr; }
   .indicadores-3 .indicador + .indicador { border-left: none; border-top: 1px solid var(--linea); }
   .indicadores { grid-template-columns: repeat(2, 1fr); }
@@ -898,6 +1051,7 @@ button, input, select { font: inherit; color: inherit; }
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
   .lateral {
+    min-width: 0; /* sin esto, el menú con scroll estira toda la página */
     position: sticky;
     z-index: 5;
     height: auto;
@@ -926,6 +1080,13 @@ button, input, select { font: inherit; color: inherit; }
   .carrito-subtotal { display: none; }
   .vuelto { grid-template-columns: 1fr; }
   .billetes { grid-template-columns: 1fr; }
+  .tres-columnas { grid-template-columns: 1fr 1fr; }
+  .tres-columnas > div:last-child { grid-column: 1 / -1; }
+  .alerta-plata { grid-template-columns: 1fr; gap: 0.9rem; }
+  .alerta-fila { grid-template-columns: 7.5rem 1fr 5.5rem; }
+  .agregar-compra { grid-template-columns: 1fr 1fr; }
+  .agregar-compra > div:first-child, .agregar-compra .btn { grid-column: 1 / -1; }
+  .panel-cabecera { flex-wrap: wrap; }
 }
 
 @media (max-width: 860px) {

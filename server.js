@@ -4,10 +4,13 @@ const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const {
   obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarEntrada, crearProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
   obtenerCajaHoy, cerrarCaja, obtenerBalance,
+  FRECUENCIAS, obtenerProveedores, guardarProveedor, saltarPedido,
+  registrarCompra, pagarCompra, obtenerComprasPendientes, obtenerCompromisos, obtenerUltimosCostos,
+  MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -259,30 +262,39 @@ app.post('/entradas', ruta('No se pudo registrar la entrada', async (req, res) =
   res.status(201).json({ mensaje: `Mercadería cargada: ${cantidad} x ${producto.nombre}`, quedan: ahora });
 }));
 
+// Un número opcional: vacío o ausente es null.
+const opcional = (valor) => (valor === undefined || valor === null || valor === '' ? null : Number(valor));
+
+function leerProducto(cuerpo) {
+  const nombre = String(cuerpo.nombre || '').trim();
+  const categoria = String(cuerpo.categoria || '').trim() || null;
+  const precioVenta = Number(cuerpo.precioVenta);
+  const stockMinimo = Number(cuerpo.stockMinimo);
+  const precioCosto = opcional(cuerpo.precioCosto);
+  const margen = opcional(cuerpo.margen);
+  if (nombre.length < 2 || nombre.length > 120) return { error: 'El nombre tiene que tener entre 2 y 120 caracteres' };
+  if (categoria && categoria.length > 60) return { error: 'La categoría puede tener hasta 60 caracteres' };
+  if (!(precioVenta > 0)) return { error: 'El precio tiene que ser mayor a 0' };
+  if (!Number.isInteger(stockMinimo) || stockMinimo < 0) return { error: 'El mínimo tiene que ser un número entero de 0 o más' };
+  if (precioCosto !== null && !(precioCosto >= 0)) return { error: 'El precio de costo tiene que ser un número de 0 o más' };
+  if (margen !== null && !(margen >= 0 && margen <= 10000)) return { error: 'El margen tiene que ser un porcentaje de 0 o más' };
+  if (margen !== null && !(precioCosto > 0)) return { error: 'Para mantener un margen, cargá el precio de costo' };
+  return { producto: { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen } };
+}
+
 app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => {
-  const nombre = String(req.body.nombre || '').trim();
-  const categoria = String(req.body.categoria || '').trim() || null;
-  const precioVenta = Number(req.body.precioVenta);
-  const stockMinimo = Number(req.body.stockMinimo);
-  const costoRecibido = req.body.precioCosto;
-  const precioCosto = costoRecibido === undefined || costoRecibido === null || costoRecibido === '' ? null : Number(costoRecibido);
-  if (nombre.length < 2 || nombre.length > 120) {
-    return res.status(400).json({ error: 'El nombre tiene que tener entre 2 y 120 caracteres' });
-  }
-  if (categoria && categoria.length > 60) {
-    return res.status(400).json({ error: 'La categoría puede tener hasta 60 caracteres' });
-  }
-  if (!(precioVenta > 0)) {
-    return res.status(400).json({ error: 'El precio tiene que ser mayor a 0' });
-  }
-  if (!Number.isInteger(stockMinimo) || stockMinimo < 0) {
-    return res.status(400).json({ error: 'El mínimo tiene que ser un número entero de 0 o más' });
-  }
-  if (precioCosto !== null && !(precioCosto >= 0)) {
-    return res.status(400).json({ error: 'El precio de costo tiene que ser un número de 0 o más' });
-  }
-  const id = await crearProducto(req.negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto);
-  res.status(201).json({ mensaje: `Producto creado: ${nombre}`, id });
+  const { producto: p, error } = leerProducto(req.body || {});
+  if (error) return res.status(400).json({ error });
+  const id = await crearProducto(req.negocioId, p.nombre, p.categoria, p.precioVenta, p.stockMinimo, p.precioCosto, p.margen);
+  res.status(201).json({ mensaje: `Producto creado: ${p.nombre}`, id });
+}));
+
+app.put('/productos/:id', ruta('No se pudo guardar el producto', async (req, res) => {
+  const { producto, error } = leerProducto(req.body || {});
+  if (error) return res.status(400).json({ error });
+  const actualizado = await actualizarProducto(req.negocioId, Number.parseInt(req.params.id, 10) || 0, producto);
+  if (!actualizado) return res.status(404).json({ error: 'Ese producto no existe' });
+  res.json({ mensaje: `Cambios guardados: ${producto.nombre}` });
 }));
 
 // ---------- Caja ----------
@@ -374,6 +386,167 @@ app.get('/balance', ruta('No se pudo obtener el balance', async (req, res) => {
     ...balance,
     anterior: { mes: mesAnterior(mes), ingresos: anterior.ingresos, gastos: anterior.gastos },
   });
+}));
+
+// ---------- Proveedores y compras ----------
+
+// Como ruta(), pero los errores esperables (ErrorVenta) responden con su código y su mensaje.
+function rutaConValidacion(mensajeError, manejador) {
+  return async (req, res) => {
+    try {
+      await manejador(req, res);
+    } catch (error) {
+      if (error instanceof ErrorVenta) return res.status(error.estado).json({ error: error.message });
+      console.error(error);
+      res.status(500).json({ error: mensajeError });
+    }
+  };
+}
+
+function leerProveedor(cuerpo) {
+  const nombre = String(cuerpo.nombre || '').trim();
+  const telefono = String(cuerpo.telefono || '').trim().slice(0, 40) || null;
+  const frecuencia = cuerpo.frecuencia;
+  const proximoPedido = FECHA_VALIDA.test(cuerpo.proximoPedido || '') ? cuerpo.proximoPedido : null;
+  const montoEstimado = cuerpo.montoEstimado === '' || cuerpo.montoEstimado == null
+    ? null : Math.round(Number(cuerpo.montoEstimado) * 100) / 100;
+  const diasParaPagar = Number(cuerpo.diasParaPagar ?? 0);
+
+  if (nombre.length < 2 || nombre.length > 100) return { error: 'El nombre tiene que tener entre 2 y 100 caracteres.' };
+  if (!FRECUENCIAS.includes(frecuencia)) return { error: 'Elegí cada cuánto se le hace el pedido.' };
+  if (frecuencia !== 'sin_fijo' && !proximoPedido) return { error: 'Indicá la fecha del próximo pedido.' };
+  if (montoEstimado !== null && !(montoEstimado >= 0)) return { error: 'El monto estimado tiene que ser un número de 0 o más.' };
+  if (!Number.isInteger(diasParaPagar) || diasParaPagar < 0 || diasParaPagar > 120) {
+    return { error: 'Los días para pagar tienen que ser un número entero entre 0 y 120.' };
+  }
+  return {
+    datos: {
+      nombre, telefono, frecuencia, montoEstimado, diasParaPagar,
+      proximoPedido: frecuencia === 'sin_fijo' ? null : proximoPedido,
+    },
+  };
+}
+
+function leerCompra(cuerpo) {
+  const proveedorId = Number(cuerpo.proveedorId);
+  const itemsRecibidos = Array.isArray(cuerpo.items) ? cuerpo.items : [];
+  const pagarAhora = cuerpo.pagarAhora === true;
+  const medio = cuerpo.medio;
+  const nota = String(cuerpo.nota || '').trim().slice(0, 300) || null;
+
+  if (!Number.isInteger(proveedorId)) return { error: 'Elegí el proveedor.' };
+  if (itemsRecibidos.length < 1 || itemsRecibidos.length > 100) return { error: 'Agregá al menos un producto a la compra.' };
+  if (pagarAhora && !MEDIOS_PAGO.includes(medio)) return { error: 'Elegí con qué se pagó.' };
+
+  // Si el mismo producto viene dos veces, se suman las cantidades (con el último costo).
+  const porProducto = new Map();
+  for (const item of itemsRecibidos) {
+    const productoId = Number(item.productoId);
+    const cantidad = Number(item.cantidad);
+    const costo = Math.round(Number(item.costo) * 100) / 100;
+    if (!datosValidos(productoId, cantidad) || cantidad > 100000) {
+      return { error: 'Cada producto necesita una cantidad entera mayor a 0.' };
+    }
+    if (!(costo > 0) || costo > 100000000) return { error: 'Cada producto necesita un costo mayor a $0.' };
+    const anterior = porProducto.get(productoId);
+    porProducto.set(productoId, { productoId, cantidad: cantidad + (anterior ? anterior.cantidad : 0), costo });
+  }
+  return { compra: { proveedorId, items: [...porProducto.values()], pagarAhora, medio, nota } };
+}
+
+// "Pagaste $X a Y", aclarando si se usó saldo a favor (o si lo cubrió todo).
+function textoPago(pago) {
+  if (pago.pagado === 0) return `Pagada entera con saldo a favor (${pesos.format(pago.usado)})`;
+  const conSaldo = pago.usado ? ` (más ${pesos.format(pago.usado)} de saldo a favor)` : '';
+  return `Pagaste ${pesos.format(pago.pagado)} a ${pago.proveedor}${conSaldo}`;
+}
+
+app.get('/proveedores', ruta('No se pudieron obtener los proveedores', async (req, res) => {
+  res.json(await obtenerProveedores(req.negocioId));
+}));
+
+app.post('/proveedores', rutaConValidacion('No se pudo crear el proveedor', async (req, res) => {
+  const { datos, error } = leerProveedor(req.body || {});
+  if (error) return res.status(400).json({ error });
+  await guardarProveedor(req.negocioId, null, datos);
+  res.status(201).json({ mensaje: `Proveedor creado: ${datos.nombre}` });
+}));
+
+app.put('/proveedores/:id', rutaConValidacion('No se pudo guardar el proveedor', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(404).json({ error: 'Ese proveedor no existe.' });
+  const { datos, error } = leerProveedor(req.body || {});
+  if (error) return res.status(400).json({ error });
+  await guardarProveedor(req.negocioId, id, datos);
+  res.json({ mensaje: `Cambios guardados: ${datos.nombre}` });
+}));
+
+app.post('/proveedores/:id/saltar', rutaConValidacion('No se pudo saltar el pedido', async (req, res) => {
+  const siguiente = await saltarPedido(req.negocioId, Number.parseInt(req.params.id, 10) || 0);
+  res.json({ mensaje: 'Pedido salteado', proximoPedido: siguiente });
+}));
+
+app.get('/compras/pendientes', ruta('No se pudieron obtener las compras a pagar', async (req, res) => {
+  res.json(await obtenerComprasPendientes(req.negocioId));
+}));
+
+app.get('/costos', ruta('No se pudieron obtener los costos', async (req, res) => {
+  res.json(await obtenerUltimosCostos(req.negocioId));
+}));
+
+app.get('/compromisos', ruta('No se pudo calcular lo que hay que pagar', async (req, res) => {
+  res.json(await obtenerCompromisos(req.negocioId));
+}));
+
+app.post('/compras', rutaConValidacion('No se pudo registrar la compra', async (req, res) => {
+  const { compra, error } = leerCompra(req.body || {});
+  if (error) return res.status(400).json({ error });
+  const resultado = await registrarCompra(req.negocioId, compra);
+  let mensaje = `Compra #${resultado.id} registrada: ${pesos.format(resultado.total)} a pagar`;
+  if (resultado.pago) mensaje = `Compra #${resultado.id} registrada. ${textoPago(resultado.pago)}`;
+  if (resultado.preciosNuevos.length) {
+    mensaje += `. Precios actualizados: ${resultado.preciosNuevos.map((p) => `${p.nombre} ${pesos.format(p.ahora)}`).join(', ')}`;
+  }
+  res.status(201).json({ mensaje, compra: resultado });
+}));
+
+app.post('/compras/:id/pagar', rutaConValidacion('No se pudo registrar el pago', async (req, res) => {
+  if (!MEDIOS_PAGO.includes(req.body?.medio)) return res.status(400).json({ error: 'Elegí con qué se pagó.' });
+  const pago = await pagarCompra(req.negocioId, Number.parseInt(req.params.id, 10) || 0, req.body.medio);
+  res.json({ mensaje: textoPago(pago) });
+}));
+
+// ---------- Reclamos a proveedores ----------
+
+app.get('/compras/recientes', ruta('No se pudieron obtener las compras', async (req, res) => {
+  res.json(await obtenerComprasRecientes(req.negocioId));
+}));
+
+app.get('/reclamos', ruta('No se pudieron obtener los reclamos', async (req, res) => {
+  res.json(await obtenerReclamos(req.negocioId));
+}));
+
+app.post('/reclamos', rutaConValidacion('No se pudo registrar el reclamo', async (req, res) => {
+  const cuerpo = req.body || {};
+  const compraId = Number(cuerpo.compraId);
+  const productoId = Number(cuerpo.productoId);
+  const cantidad = Number(cuerpo.cantidad);
+  const { motivo, resolucion } = cuerpo;
+  const nota = String(cuerpo.nota || '').trim().slice(0, 300) || null;
+  if (!Number.isInteger(compraId)) return res.status(400).json({ error: 'Elegí la compra.' });
+  if (!datosValidos(productoId, cantidad)) return res.status(400).json({ error: 'Elegí el producto y una cantidad entera mayor a 0.' });
+  if (!MOTIVOS_RECLAMO.includes(motivo)) return res.status(400).json({ error: 'Elegí qué pasó con la mercadería.' });
+  if (!['descuento', 'reposicion'].includes(resolucion)) return res.status(400).json({ error: 'Elegí cómo lo resuelve el proveedor.' });
+  const reclamo = await registrarReclamo(req.negocioId, { compraId, productoId, cantidad, motivo, resolucion, nota });
+  const mensaje = resolucion === 'descuento'
+    ? `Reclamo registrado: quedan ${pesos.format(reclamo.monto)} a favor con ${reclamo.proveedor}`
+    : `Reclamo registrado: ${reclamo.proveedor} tiene que reponer ${cantidad} ${reclamo.producto}`;
+  res.status(201).json({ mensaje });
+}));
+
+app.post('/reclamos/:id/reposicion', rutaConValidacion('No se pudo registrar la reposición', async (req, res) => {
+  const reclamo = await recibirReposicion(req.negocioId, Number.parseInt(req.params.id, 10) || 0);
+  res.json({ mensaje: `Reposición registrada: volvieron ${reclamo.cantidad} ${reclamo.producto} al stock` });
 }));
 
 // Cada media hora se borran las demos de más de 3 horas (por si alguien cerró sin tocar Salir).
