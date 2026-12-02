@@ -24,6 +24,8 @@ const estado = {
   clientes: [],
   filtroHistorial: 'todos',
   negocio: '',
+  tienda: null,
+  esDemo: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -32,6 +34,7 @@ const numero = new Intl.NumberFormat('es-AR');
 const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste' };
 const VISTAS = {
   resumen: 'Resumen', ventas: 'Ventas', pedidos: 'Pedidos', caja: 'Caja', balance: 'Balance', proveedores: 'Proveedores',
+  tienda: 'Mi tienda',
   productos: 'Productos', movimientos: 'Movimientos', reponer: 'Reponer',
 };
 const MEDIOS = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
@@ -231,7 +234,7 @@ function filaProducto(p, completa = false) {
   const bajo = estaBajo(p);
   return `
     <tr class="${bajo ? 'fila-baja' : ''}">
-      <td><strong>${esc(p.nombre)}</strong><span class="sub">${esc(categoriaDe(p))}${p.reservado ? ` · <span class="texto-reservado">${p.reservado} reservados</span>` : ''}</span></td>
+      <td><strong>${esc(p.nombre)}</strong><span class="sub">${esc(categoriaDe(p))}${p.reservado ? ` · <span class="texto-reservado">${p.reservado} reservados</span>` : ''}${completa && p.en_tienda === false ? ' · no está en la tienda' : ''}</span></td>
       <td>
         <div class="stock">
           <span class="stock-cantidad">${p.stock}</span>
@@ -612,6 +615,7 @@ function botonesPedido(p) {
 // Para hoy: lo que vence hoy o está atrasado, y lo que hay que despachar por correo.
 function esParaHoy(p) {
   if (!estaActivo(p)) return false;
+  if (p.origen === 'tienda' && p.estado === 'nuevo') return true;
   if (p.fecha_entrega && diasHasta(p.fecha_entrega) <= 0) return true;
   return p.entrega === 'correo' && p.estado !== 'en_camino';
 }
@@ -625,12 +629,13 @@ function dibujarPedidos() {
 
   $('#lista-hoy').innerHTML = paraHoy.map((p) => {
     const atrasado = p.fecha_entrega && diasHasta(p.fecha_entrega) < 0;
-    const cuandoTexto = p.fecha_entrega ? textoFecha(p) : 'despachar';
+    let cuandoTexto = p.fecha_entrega ? textoFecha(p) : 'despachar';
+    if (!p.fecha_entrega && p.origen === 'tienda' && p.estado === 'nuevo') cuandoTexto = 'nuevo online';
     return `
       <li class="item fila-hoy" data-ver-pedido="${p.id}">
         <span class="etiqueta-hoy${atrasado ? ' es-atrasado' : ''}">${cuandoTexto}</span>
         <div class="item-texto">
-          <strong>#${p.id} ${esc(p.cliente)} <span class="apagado">· ${ESTADOS_PEDIDO[p.estado]}</span></strong>
+          <strong>#${p.id} ${esc(p.cliente)} <span class="apagado">· ${ESTADOS_PEDIDO[p.estado]}</span>${p.origen === 'tienda' ? ' <span class="chip-tienda">Tienda</span>' : ''}</strong>
           <span class="sub">${esc(textoEntrega(p))} · ${esc(resumenItems(p))}</span>
         </div>
         ${chipPago(p)}
@@ -649,6 +654,7 @@ function dibujarPedidos() {
             <article class="tarjeta-pedido${esParaHoy(p) ? ' es-hoy' : ''}" data-ver-pedido="${p.id}" tabindex="0">
               <div class="tarjeta-cabecera">
                 <strong>#${p.id} ${esc(p.cliente)}</strong>
+                ${p.origen === 'tienda' ? '<span class="chip-tienda">Tienda</span>' : ''}
                 ${fecha ? `<span class="fecha-tarjeta${fecha.startsWith('atrasado') ? ' es-atrasado' : ''}">${fecha}</span>` : ''}
               </div>
               <p class="tarjeta-items">${esc(resumenItems(p))}</p>
@@ -719,7 +725,7 @@ function dibujarDetallePedido(id) {
   const p = pedidoPorId(id);
   pedidoAbierto = p;
   const activo = estaActivo(p);
-  $('#titulo-detalle-pedido').textContent = `Pedido #${p.id}`;
+  $('#titulo-detalle-pedido').textContent = `Pedido #${p.id}${p.origen === 'tienda' ? ' · tienda online' : ''}`;
   $('#detalle-estado').className = `estado-pedido estado-${p.estado}`;
   $('#detalle-estado').textContent = ESTADOS_PEDIDO[p.estado];
 
@@ -1029,6 +1035,90 @@ $('#form-pedido').addEventListener('submit', async (evento) => {
   }
 });
 
+// ---------- Mi tienda ----------
+
+const CAMPOS_FORM_TIENDA = {
+  slug: 'tienda-slug', nombre: 'tienda-nombre', titulo: 'tienda-titulo', bajada: 'tienda-bajada',
+  logo_url: 'tienda-logo', portada_url: 'tienda-portada', color_principal: 'tienda-color-principal',
+  color_fondo: 'tienda-color-fondo', color_texto: 'tienda-color-texto', estilo: 'tienda-estilo',
+  whatsapp: 'tienda-whatsapp', instagram: 'tienda-instagram', direccion: 'tienda-direccion',
+  horarios: 'tienda-horarios', costo_envio: 'tienda-costo-envio', zona_envio: 'tienda-zona', texto_pago: 'tienda-pago',
+};
+const CASILLAS_TIENDA = { activa: 'tienda-activa', retiro: 'tienda-retiro', envio: 'tienda-envio', correo: 'tienda-correo' };
+const FUENTES_MUESTRA = {
+  clasica: "'Spectral', Georgia, serif",
+  moderna: "'Bricolage Grotesque', 'Instrument Sans', sans-serif",
+  amable: "'Fredoka', 'Nunito', sans-serif",
+};
+
+const linkTienda = () => `${location.origin}/tienda/${estado.tienda?.slug || ''}`;
+
+async function cargarTienda() {
+  estado.tienda = await api('/mi-tienda');
+  for (const [campo, id] of Object.entries(CAMPOS_FORM_TIENDA)) $(`#${id}`).value = estado.tienda[campo] ?? '';
+  for (const [campo, id] of Object.entries(CASILLAS_TIENDA)) $(`#${id}`).checked = Boolean(estado.tienda[campo]);
+  $('#tienda-base').textContent = `${location.host}/tienda/`;
+  // En la demo, el link lo arma el sistema y no se cambia.
+  $('#tienda-slug').readOnly = estado.esDemo;
+  dibujarEstadoTienda();
+  dibujarMuestraMarca();
+}
+
+function dibujarEstadoTienda() {
+  const abierta = estado.tienda.activa;
+  const enTienda = estado.productos.filter((p) => p.en_tienda !== false).length;
+  $('#estado-tienda').classList.toggle('es-abierta', abierta);
+  $('#tienda-estado-titulo').textContent = abierta ? 'Tu tienda está abierta' : 'Tu tienda está cerrada';
+  $('#tienda-estado-texto').textContent = abierta
+    ? `Cualquiera con el link puede comprar. Muestra ${enTienda} ${enTienda === 1 ? 'producto' : 'productos'} con el stock en tiempo real, y los pedidos llegan a Pedidos.`
+    : 'Completá los datos, tildá "Tienda abierta al público" y guardá. Mientras tanto, nadie la puede ver.';
+  $('#btn-ver-tienda').href = linkTienda();
+  $('#btn-ver-tienda').hidden = !abierta;
+  $('#btn-copiar-link').hidden = !abierta;
+}
+
+// La muestra cambia en vivo mientras se eligen colores y estilo.
+function dibujarMuestraMarca() {
+  const muestra = $('#muestra-marca');
+  muestra.style.setProperty('--m-principal', $('#tienda-color-principal').value);
+  muestra.style.setProperty('--m-fondo', $('#tienda-color-fondo').value);
+  muestra.style.setProperty('--m-texto', $('#tienda-color-texto').value);
+  muestra.style.setProperty('--m-fuente', FUENTES_MUESTRA[$('#tienda-estilo').value]);
+  $('#muestra-nombre').textContent = $('#tienda-nombre').value || 'Tu tienda';
+  $('#muestra-titulo').textContent = $('#tienda-titulo').value || 'El título de tu portada';
+}
+for (const id of ['tienda-color-principal', 'tienda-color-fondo', 'tienda-color-texto', 'tienda-estilo', 'tienda-nombre', 'tienda-titulo']) {
+  $(`#${id}`).addEventListener('input', dibujarMuestraMarca);
+}
+
+$('#form-tienda').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const boton = evento.target.querySelector('[type="submit"]');
+  const datos = {};
+  for (const [campo, id] of Object.entries(CAMPOS_FORM_TIENDA)) datos[campo] = $(`#${id}`).value;
+  for (const [campo, id] of Object.entries(CASILLAS_TIENDA)) datos[campo] = $(`#${id}`).checked;
+  boton.disabled = true;
+  try {
+    const respuesta = await api('/mi-tienda', { method: 'PUT', body: JSON.stringify(datos) });
+    $('#tienda-error').textContent = '';
+    avisar(`${respuesta.mensaje}.`);
+    await cargarTienda();
+  } catch (error) {
+    $('#tienda-error').textContent = error.message;
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+$('#btn-copiar-link').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(linkTienda());
+    avisar('Link copiado. Ya lo podés pegar en Instagram o WhatsApp.');
+  } catch {
+    avisar(linkTienda());
+  }
+});
+
 // ---------- Balance ----------
 
 function variacion(actual, anterior) {
@@ -1302,6 +1392,9 @@ function prepararProducto(producto) {
   $('#nuevo-margen').value = producto?.costo ? margenDe(producto.costo, producto.precio) : '';
   $('#mantener-margen').checked = producto ? producto.margen !== null : false;
   $('#nuevo-minimo').value = producto ? producto.stock_minimo : 0;
+  $('#nuevo-en-tienda').checked = producto ? producto.en_tienda !== false : true;
+  $('#nuevo-descripcion').value = producto?.descripcion || '';
+  $('#nuevo-imagen').value = producto?.imagen_url || '';
   dibujarAyudaPrecio();
 }
 
@@ -1358,6 +1451,9 @@ $('#form-producto').addEventListener('submit', async (evento) => {
         stockMinimo: Number($('#nuevo-minimo').value),
         precioCosto: costo,
         margen: $('#mantener-margen').checked && costo > 0 && margen !== null ? margen : null,
+        enTienda: $('#nuevo-en-tienda').checked,
+        descripcion: $('#nuevo-descripcion').value,
+        imagenUrl: $('#nuevo-imagen').value.trim(),
       }),
     });
     formulario.closest('dialog').close();
@@ -2157,6 +2253,7 @@ async function iniciar() {
   try {
     const negocio = await api('/negocio');
     estado.negocio = negocio.nombre;
+    estado.esDemo = Boolean(negocio.demo);
     $('#nombre-negocio').textContent = negocio.nombre;
     document.title = `Stock de ${negocio.nombre}`;
     $('#nombre-usuario').textContent = negocio.usuario;
@@ -2166,6 +2263,7 @@ async function iniciar() {
       $('#rol-usuario').textContent = 'Modo demo';
     }
     await cargarTodo();
+    await cargarTienda();
   } catch (error) {
     avisar(error.message, true);
   }

@@ -26,6 +26,7 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 - **Proveedores y compras programadas:** cada proveedor tiene su día de pedido (cada semana, cada 2 semanas o cada mes), un monto estimado y su plazo de pago. El sistema muestra los próximos pedidos y las compras a pagar, y avisa si lo que hay que pagar en los próximos 7 días supera lo que entra en promedio por semana.
 - **Recibir mercadería de un proveedor:** se cargan los productos que llegaron y lo que costó cada uno. Suma al stock, actualiza el precio de costo y queda para pagar (o se paga en el momento). Al pagarla, se registra sola como gasto de Mercadería en la caja.
 - **Pedidos de clientes y envíos:** tablero con los pedidos en curso por estado (nuevo, preparando, listo, en camino), un bloque "Para hoy" con lo urgente y el historial de entregados y cancelados. Tres formas de entrega: retiro en el local, envío en la ciudad (con costo opcional) y correo (con código de seguimiento y cobro por adelantado). Los productos quedan reservados hasta la entrega, el cobro entra en la caja como una venta el día que se cobra, y cada pedido tiene un botón de WhatsApp con el mensaje armado según la etapa. Incluye hoja de reparto para imprimir.
+- **Tienda online conectada al stock:** cada negocio tiene su tienda en `/tienda/<nombre>`, con su marca (colores, estilo de letra, logo, portada y textos) configurable desde la sección "Mi tienda", sin tocar código. Muestra el stock disponible en tiempo real; las compras entran solas al tablero de Pedidos (marcadas como "Tienda") y reservan el stock. El cliente termina el pedido con un botón de WhatsApp para coordinar el pago. Si un producto no tiene foto, la tienda dibuja una ilustración.
 - **Reclamos a proveedores:** si algo llega roto, vencido, de menos o equivocado, se registra sobre la compra (por ejemplo, 1 botella de una caja de 6). Sale del stock y el proveedor lo descuenta (queda saldo a favor que se usa solo en el próximo pago) o lo repone (vuelve al stock cuando lo trae).
 - **Productos con margen:** costo + margen % calcula el precio de venta (o al revés, si se escribe el precio a mano). Si el producto mantiene su margen, cuando llega mercadería con otro costo el precio de venta se actualiza solo, y al recibirla se ve cuánto subió el costo.
 - **Alta y edición de productos** con categoría, costo, margen, precio de venta y stock mínimo.
@@ -37,6 +38,7 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 | ![Pantalla de login](docs/login.png) | ![Registrar una venta](docs/venta.png) |
 | ![Caja del día](docs/caja.png) | ![Balance del mes](docs/balance.png) |
 | ![Proveedores y compras](docs/proveedores.png) | ![Pedidos](docs/pedidos.png) |
+| ![Tienda online](docs/tienda.png) | ![Configuración de la tienda](docs/mi-tienda.png) |
 | ![Historial de movimientos](docs/movimientos.png) | |
 
 ## Tecnologías
@@ -57,6 +59,7 @@ Algunas decisiones del diseño:
 
 - **El stock no se guarda, se calcula.** Cada venta, entrada o ajuste es un movimiento, y el stock de un producto es la suma de sus movimientos. Así hay un historial completo y nunca se "pisa" un número a mano. Las correcciones se hacen con un movimiento de tipo `ajuste`.
 - **El cierre de caja se calcula en el servidor:** la página muestra la diferencia en vivo, pero el número que se guarda lo vuelve a calcular el servidor con los datos de la base.
+- **La tienda es pública pero no confía en el visitante:** el costo de envío, los precios y si el pedido está pagado los decide el servidor, y la tienda tiene límite de pedidos por persona.
 - **Stock reservado:** lo que está en un pedido en curso no se puede vender en el mostrador; se calcula a partir de los pedidos activos, no se guarda en un campo aparte.
 - **Una compra pagada es una compra con su gasto:** no hay un campo "pagada" que pueda quedar desactualizado. Si se borra el gasto del pago, la compra vuelve sola a "a pagar".
 - **Validaciones en el servidor,** no solo en la página: cantidades enteras y positivas, que el producto exista, que haya stock suficiente y que los pagos sumen el total.

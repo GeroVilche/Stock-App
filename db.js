@@ -37,6 +37,7 @@ async function obtenerStock(negocioId) {
   const resultado = await pool.query(
     `SELECT p.id, p.nombre, p.categoria, p.precio_venta::float AS precio,
             p.precio_costo::float AS costo, p.margen::float AS margen, p.stock_minimo,
+            p.imagen_url, p.descripcion, p.en_tienda,
             ${CALCULO_STOCK}::int AS stock, ${RESERVADO('p.id')}::int AS reservado
      FROM productos p
      LEFT JOIN movimientos m ON m.producto_id = p.id
@@ -258,21 +259,24 @@ async function registrarEntrada(productoId, cantidad) {
   );
 }
 
-async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null, margen = null) {
+async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null, margen = null,
+  { imagenUrl = null, descripcion = null, enTienda = true } = {}) {
   const resultado = await pool.query(
-    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo, margen)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen]
+    `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo, margen,
+                            imagen_url, descripcion, en_tienda)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda]
   );
   return resultado.rows[0].id;
 }
 
-async function actualizarProducto(negocioId, productoId, { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen }) {
+async function actualizarProducto(negocioId, productoId,
+  { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl = null, descripcion = null, enTienda = true }) {
   const resultado = await pool.query(
     `UPDATE productos SET nombre = $3, categoria = $4, precio_venta = $5, stock_minimo = $6,
-            precio_costo = $7, margen = $8
+            precio_costo = $7, margen = $8, imagen_url = $9, descripcion = $10, en_tienda = $11
      WHERE id = $1 AND negocio_id = $2`,
-    [productoId, negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen]
+    [productoId, negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda]
   );
   return resultado.rowCount === 1;
 }
@@ -916,7 +920,7 @@ async function obtenerPedidos(negocioId) {
     `SELECT pe.id, pe.estado, pe.entrega, to_char(pe.creado, 'YYYY-MM-DD"T"HH24:MI:SS') AS creado,
             to_char(pe.fecha_entrega, 'YYYY-MM-DD') AS fecha_entrega, pe.horario,
             pe.direccion, pe.localidad, pe.costo_envio::float AS costo_envio,
-            pe.correo, pe.seguimiento, pe.dias_estimados, pe.total::float AS total, pe.nota,
+            pe.correo, pe.seguimiento, pe.dias_estimados, pe.total::float AS total, pe.nota, pe.origen,
             to_char(pe.entregado_el, 'YYYY-MM-DD') AS entregado_el,
             to_char(pe.cancelado_el, 'YYYY-MM-DD') AS cancelado_el,
             c.id AS cliente_id, c.nombre AS cliente, c.telefono,
@@ -968,12 +972,29 @@ async function crearPedido(negocioId, datos) {
       );
       if (existente.rowCount === 0) throw new ErrorVenta(404, 'Ese cliente no existe.');
     } else {
-      const nuevo = await cliente.query(
-        `INSERT INTO clientes (negocio_id, nombre, telefono, direccion, localidad)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [negocioId, datos.cliente.nombre, datos.cliente.telefono, datos.direccion, datos.localidad]
-      );
-      clienteId = nuevo.rows[0].id;
+      // Si ya hay un cliente con ese teléfono (por ejemplo, alguien que vuelve a comprar en la tienda), se usa ese.
+      const digitos = String(datos.cliente.telefono || '').replace(/\D/g, '');
+      const mismoTelefono = digitos.length >= 6
+        ? await cliente.query(
+          `SELECT id FROM clientes WHERE negocio_id = $1 AND regexp_replace(telefono, '\\D', '', 'g') = $2
+           ORDER BY id LIMIT 1`,
+          [negocioId, digitos]
+        )
+        : { rows: [] };
+      if (mismoTelefono.rows[0]) {
+        clienteId = mismoTelefono.rows[0].id;
+        await cliente.query(
+          `UPDATE clientes SET direccion = COALESCE($2, direccion), localidad = COALESCE($3, localidad) WHERE id = $1`,
+          [clienteId, datos.direccion, datos.localidad]
+        );
+      } else {
+        const nuevo = await cliente.query(
+          `INSERT INTO clientes (negocio_id, nombre, telefono, direccion, localidad)
+           VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [negocioId, datos.cliente.nombre, datos.cliente.telefono, datos.direccion, datos.localidad]
+        );
+        clienteId = nuevo.rows[0].id;
+      }
     }
 
     // Productos bloqueados mientras se arma el pedido, para que nadie venda lo mismo al mismo tiempo.
@@ -1007,10 +1028,10 @@ async function crearPedido(negocioId, datos) {
 
     const pedido = await cliente.query(
       `INSERT INTO pedidos (negocio_id, cliente_id, entrega, fecha_entrega, horario, direccion, localidad,
-                            costo_envio, correo, dias_estimados, total, nota)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+                            costo_envio, correo, dias_estimados, total, nota, origen)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
       [negocioId, clienteId, datos.entrega, datos.fechaEntrega, datos.horario, datos.direccion, datos.localidad,
-        datos.costoEnvio, datos.correo, datos.diasEstimados, total, datos.nota]
+        datos.costoEnvio, datos.correo, datos.diasEstimados, total, datos.nota, datos.origen || 'local']
     );
     const pedidoId = pedido.rows[0].id;
     for (const item of datos.items) {
@@ -1058,6 +1079,9 @@ async function avanzarPedido(negocioId, pedidoId) {
     const pasos = pasosDe(pedido.entrega);
     const siguiente = pasos[pasos.indexOf(pedido.estado) + 1];
     if (siguiente === 'entregado') throw new ErrorVenta(400, 'Para terminarlo, usá "Entregar".');
+    if (siguiente === 'en_camino' && pedido.entrega === 'correo' && !pedido.pagado) {
+      throw new ErrorVenta(400, 'Los envíos por correo se cobran antes de despacharlos: registrá el cobro primero.');
+    }
     if (siguiente === 'en_camino' && pedido.entrega === 'correo' && !pedido.seguimiento) {
       throw new ErrorVenta(400, 'Antes de despacharlo, cargá el código de seguimiento del correo.');
     }
@@ -1170,6 +1194,72 @@ async function guardarEnvioPedido(negocioId, pedidoId, { correo, seguimiento, di
     [pedidoId, negocioId, correo, seguimiento, diasEstimados, ESTADOS_ACTIVOS]
   );
   if (resultado.rowCount === 0) throw new ErrorVenta(404, 'Ese pedido no existe o ya se cerró.');
+}
+
+// ---------- Tienda online ----------
+
+const CAMPOS_TIENDA = ['slug', 'activa', 'nombre', 'titulo', 'bajada', 'logo_url', 'portada_url', 'color_principal',
+  'color_fondo', 'color_texto', 'estilo', 'whatsapp', 'instagram', 'direccion', 'horarios', 'retiro', 'envio',
+  'correo', 'costo_envio', 'zona_envio', 'texto_pago'];
+
+// "Vinoteca de Prueba" → "vinoteca-de-prueba"
+function slugDe(texto) {
+  return String(texto).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 34) || 'tienda';
+}
+
+// La configuración de la tienda del negocio. La primera vez se crea con valores de ejemplo (y apagada).
+async function obtenerTienda(negocioId) {
+  const existente = await pool.query(
+    `SELECT ${CAMPOS_TIENDA.join(', ')} FROM tiendas WHERE negocio_id = $1`,
+    [negocioId]
+  );
+  if (existente.rows[0]) return { ...existente.rows[0], costo_envio: Number(existente.rows[0].costo_envio) };
+  const negocio = await pool.query('SELECT nombre FROM negocios WHERE id = $1', [negocioId]);
+  const nombre = negocio.rows[0].nombre;
+  const base = slugDe(nombre);
+  const ocupado = await pool.query('SELECT 1 FROM tiendas WHERE slug = $1', [base]);
+  await pool.query(
+    `INSERT INTO tiendas (negocio_id, slug, nombre, titulo, bajada)
+     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (negocio_id) DO NOTHING`,
+    [negocioId, ocupado.rowCount ? `${base}-${negocioId}` : base, nombre, nombre,
+      'Hacé tu pedido online y retiralo en el local o recibilo en tu casa.']
+  );
+  return obtenerTienda(negocioId);
+}
+
+async function guardarTienda(negocioId, datos) {
+  await obtenerTienda(negocioId); // se asegura de que exista la fila
+  const campos = CAMPOS_TIENDA.filter((campo) => campo in datos);
+  const asignaciones = campos.map((campo, i) => `${campo} = $${i + 2}`).join(', ');
+  try {
+    await pool.query(`UPDATE tiendas SET ${asignaciones} WHERE negocio_id = $1`, [negocioId, ...campos.map((c) => datos[c])]);
+  } catch (error) {
+    if (error.code === '23505') throw new ErrorVenta(409, 'Esa dirección de tienda ya la usa otro negocio. Probá con otra.');
+    throw error;
+  }
+  return obtenerTienda(negocioId);
+}
+
+// Lo que ve cualquier visitante: la marca y los productos con stock disponible (sin costos ni datos internos).
+async function obtenerTiendaPublica(slug) {
+  const tienda = await pool.query(
+    `SELECT negocio_id, ${CAMPOS_TIENDA.join(', ')} FROM tiendas WHERE slug = $1 AND activa`,
+    [slug]
+  );
+  if (!tienda.rows[0]) return null;
+  const { negocio_id: negocioId, ...config } = tienda.rows[0];
+  const productos = await pool.query(
+    `SELECT p.id, p.nombre, p.categoria, p.descripcion, p.imagen_url, p.precio_venta::float AS precio,
+            GREATEST(${CALCULO_STOCK} - ${RESERVADO('p.id')}, 0)::int AS disponible
+     FROM productos p
+     LEFT JOIN movimientos m ON m.producto_id = p.id
+     WHERE p.negocio_id = $1 AND p.en_tienda
+     GROUP BY p.id
+     ORDER BY p.categoria NULLS LAST, p.nombre`,
+    [negocioId]
+  );
+  return { negocioId, config: { ...config, costo_envio: Number(config.costo_envio) }, productos: productos.rows };
 }
 
 // ---------- Demo pública ----------
@@ -1429,6 +1519,36 @@ async function crearNegocioDemo() {
       }
     }
 
+    // La tienda online de la demo, ya prendida, y un pedido que llegó por ahí.
+    await cliente.query(
+      `INSERT INTO tiendas (negocio_id, slug, activa, nombre, titulo, bajada, whatsapp, instagram, direccion, horarios,
+                            retiro, envio, correo, costo_envio, zona_envio, texto_pago)
+       VALUES ($1, $2, true, 'Vinoteca de prueba', 'Vinos elegidos uno por uno, en Tandil.',
+               'Pedí online y retiralo en el local, o te lo llevamos a tu casa. Envíos sin cargo dentro de la ciudad.',
+               '249 400-1122', 'vinotecadeprueba', 'Pinto 450, Tandil', 'Lunes a sábados de 10 a 20',
+               true, true, true, 0, 'Tandil', 'Cuando confirmes el pedido te escribimos por WhatsApp con los datos para transferir.')`,
+      [negocioId, `demo-${negocioId}`]
+    );
+    const DESCRIPCIONES_DEMO = [
+      'Mendoza. Frutos rojos maduros, 12 meses en roble.',
+      'Valle de Uco. Pimiento rojo, taninos firmes.',
+      'Joven y frutado, para el día a día.',
+      'Patagonia. Liviano, elegante, frutos rojos frescos.',
+      'Cafayate. Floral y fresco, ideal para empanadas.',
+      'Con paso por barrica: manteca y vainilla suaves.',
+      'Rosado seco y frutado, para el verano.',
+      'Método tradicional, burbuja fina y seca.',
+    ];
+    for (const [i, descripcion] of DESCRIPCIONES_DEMO.entries()) {
+      await cliente.query('UPDATE productos SET descripcion = $1 WHERE id = $2', [descripcion, productos[i].id]);
+    }
+    await cliente.query(
+      `UPDATE pedidos SET origen = 'tienda' WHERE id = (
+         SELECT pe.id FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id
+         WHERE pe.negocio_id = $1 AND pe.estado = 'nuevo' AND pe.entrega = 'envio' ORDER BY pe.id LIMIT 1)`,
+      [negocioId]
+    );
+
     // Los tintos de la demo mantienen su margen: si cambia el costo, el precio se actualiza solo.
     await cliente.query(
       `UPDATE productos SET margen = ROUND((precio_venta / precio_costo - 1) * 100)
@@ -1471,6 +1591,7 @@ async function borrarNegocioDemo(negocioId) {
       await cliente.query('DELETE FROM ventas WHERE negocio_id = $1', [negocioId]); // los pagos se borran solos (CASCADE)
       await cliente.query('DELETE FROM pedidos WHERE negocio_id = $1', [negocioId]); // los productos del pedido, también
       await cliente.query('DELETE FROM clientes WHERE negocio_id = $1', [negocioId]);
+      await cliente.query('DELETE FROM tiendas WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM gastos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM reclamos WHERE negocio_id = $1', [negocioId]);
       await cliente.query('DELETE FROM compras WHERE negocio_id = $1', [negocioId]);
@@ -1510,5 +1631,6 @@ module.exports = {
   MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
   FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
   entregarPedido, cancelarPedido, guardarEnvioPedido,
+  obtenerTienda, guardarTienda, obtenerTiendaPublica, slugDe,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

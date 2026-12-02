@@ -48,6 +48,10 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h4l4 4v3h-8"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>
           Proveedores
         </a>
+        <a href="#tienda" data-vista="tienda">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9l1.5-5h13L20 9M4 9h16M4 9v11h16V9M9 20v-6h6v6"/></svg>
+          Mi tienda
+        </a>
         <a href="#productos" data-vista="productos">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5h4v3.2c0 .9 2.5 2 2.5 4.6V20a1.5 1.5 0 0 1-1.5 1.5H9A1.5 1.5 0 0 1 7.5 20v-9.7c0-2.6 2.5-3.7 2.5-4.6V2.5Z"/><path d="M7.5 13.5h9"/></svg>
           Productos
@@ -383,6 +387,92 @@
         </section>
       </section>
 
+      <!-- MI TIENDA -->
+      <section class="vista" id="vista-tienda" hidden>
+        <section class="panel estado-tienda" id="estado-tienda">
+          <div>
+            <h2 id="tienda-estado-titulo">Tu tienda online</h2>
+            <p class="panel-texto panel-texto-final" id="tienda-estado-texto"></p>
+          </div>
+          <div class="botones-cabecera">
+            <button class="btn btn-claro btn-chico" type="button" id="btn-copiar-link">Copiar link</button>
+            <a class="btn btn-vino btn-chico" id="btn-ver-tienda" target="_blank" rel="noopener">Ver tienda</a>
+          </div>
+        </section>
+
+        <form id="form-tienda" class="grilla-tienda">
+          <div class="columna-principal">
+            <section class="panel">
+              <div class="panel-cabecera"><h2>Datos de la tienda</h2></div>
+              <label class="casilla casilla-grande"><input type="checkbox" id="tienda-activa"> Tienda abierta al público</label>
+              <label for="tienda-slug">Dirección de la tienda</label>
+              <div class="campo-link"><span id="tienda-base"></span><input id="tienda-slug" maxlength="40" required></div>
+              <label for="tienda-nombre">Nombre</label>
+              <input id="tienda-nombre" maxlength="80" required>
+              <label for="tienda-titulo">Título de portada</label>
+              <input id="tienda-titulo" maxlength="100" placeholder="Ej: Vinos elegidos uno por uno, en Tandil.">
+              <label for="tienda-bajada">Texto de portada</label>
+              <input id="tienda-bajada" maxlength="250">
+              <div class="dos-columnas">
+                <div><label for="tienda-logo">Logo (link, opcional)</label><input id="tienda-logo" maxlength="500" placeholder="https://"></div>
+                <div><label for="tienda-portada">Foto de portada (link, opcional)</label><input id="tienda-portada" maxlength="500" placeholder="https://"></div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-cabecera"><h2>Entregas y pago</h2></div>
+              <div class="opciones-tienda">
+                <label class="casilla"><input type="checkbox" id="tienda-retiro"> Retiro en el local</label>
+                <label class="casilla"><input type="checkbox" id="tienda-envio"> Envío a domicilio</label>
+                <label class="casilla"><input type="checkbox" id="tienda-correo"> Envío por correo</label>
+              </div>
+              <div class="dos-columnas">
+                <div><label for="tienda-costo-envio">Costo del envío a domicilio</label><input id="tienda-costo-envio" type="number" min="0" step="0.01"></div>
+                <div><label for="tienda-zona">Zona de envío</label><input id="tienda-zona" maxlength="100" placeholder="Ej: Tandil"></div>
+              </div>
+              <label for="tienda-pago">Cómo se paga (lo ve el cliente al comprar)</label>
+              <input id="tienda-pago" maxlength="250" placeholder="Ej: Te escribimos por WhatsApp con los datos para transferir.">
+            </section>
+
+            <section class="panel">
+              <div class="panel-cabecera"><h2>Contacto</h2></div>
+              <div class="dos-columnas">
+                <div><label for="tienda-whatsapp">WhatsApp del negocio</label><input id="tienda-whatsapp" type="tel" maxlength="40"></div>
+                <div><label for="tienda-instagram">Instagram</label><input id="tienda-instagram" maxlength="60" placeholder="usuario, sin @"></div>
+              </div>
+              <div class="dos-columnas">
+                <div><label for="tienda-direccion">Dirección del local</label><input id="tienda-direccion" maxlength="150"></div>
+                <div><label for="tienda-horarios">Horarios</label><input id="tienda-horarios" maxlength="150"></div>
+              </div>
+            </section>
+          </div>
+
+          <div class="columna-lateral">
+            <section class="panel">
+              <div class="panel-cabecera"><h2>Marca</h2></div>
+              <div class="colores">
+                <label><input type="color" id="tienda-color-principal"> Color principal</label>
+                <label><input type="color" id="tienda-color-fondo"> Fondo</label>
+                <label><input type="color" id="tienda-color-texto"> Texto</label>
+              </div>
+              <label for="tienda-estilo">Estilo de letra</label>
+              <select id="tienda-estilo">
+                <option value="clasica">Clásica (con serifa)</option>
+                <option value="moderna">Moderna</option>
+                <option value="amable">Amable (redondeada)</option>
+              </select>
+              <div class="muestra-marca" id="muestra-marca" aria-label="Vista previa de la marca">
+                <strong id="muestra-nombre"></strong>
+                <span id="muestra-titulo"></span>
+                <span class="muestra-boton">Agregar</span>
+              </div>
+            </section>
+            <p class="dialogo-error" role="alert" id="tienda-error"></p>
+            <button class="btn btn-vino btn-ancho" type="submit">Guardar cambios</button>
+          </div>
+        </form>
+      </section>
+
       <!-- PRODUCTOS -->
       <section class="vista" id="vista-productos" hidden>
         <section class="panel panel-tabla">
@@ -531,6 +621,15 @@
       </label>
       <label for="nuevo-minimo">Stock mínimo</label>
       <input type="number" id="nuevo-minimo" min="0" value="0" required>
+      <details class="mas-opciones">
+        <summary>Tienda online</summary>
+        <label class="casilla"><input type="checkbox" id="nuevo-en-tienda" checked> Mostrar en la tienda</label>
+        <label for="nuevo-descripcion">Descripción corta (opcional)</label>
+        <input type="text" id="nuevo-descripcion" maxlength="300" placeholder="Ej: Mendoza. Frutos rojos, 12 meses en roble.">
+        <label for="nuevo-imagen">Foto (link, opcional)</label>
+        <input type="text" id="nuevo-imagen" maxlength="500" placeholder="https://">
+        <p class="ayuda-campo">Sin foto, la tienda muestra una ilustración.</p>
+      </details>
       <p class="dialogo-error" role="alert"></p>
       <div class="dialogo-botones">
         <button type="button" class="btn btn-claro" data-cerrar>Cancelar</button>

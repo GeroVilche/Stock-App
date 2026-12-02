@@ -1126,6 +1126,94 @@ button, input, select { font: inherit; color: inherit; }
   #dialogo-reparto::backdrop { display: none; }
 }
 
+/* ---------- Mi tienda ---------- */
+
+.estado-tienda {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+  border-left: 4px solid var(--apagado);
+  border-radius: 0 12px 12px 0;
+}
+.estado-tienda.es-abierta { border-left-color: var(--botella); background: var(--botella-suave); }
+.estado-tienda h2 { font-size: 1.05rem; }
+.estado-tienda .panel-texto { margin: 0.25rem 0 0; }
+.estado-tienda a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+.grilla-tienda {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 1.25rem;
+  align-items: start;
+}
+.grilla-tienda > * { min-width: 0; }
+.grilla-tienda .panel + .panel { margin-top: 0; }
+.grilla-tienda label { display: block; margin: 0.9rem 0 0.35rem; font-size: 0.85rem; font-weight: 500; }
+.grilla-tienda input:not([type="checkbox"]):not([type="color"]), .grilla-tienda select {
+  width: 100%;
+  height: 42px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: white;
+}
+.grilla-tienda input:focus, .grilla-tienda select:focus {
+  outline: none;
+  border-color: var(--laton);
+  box-shadow: 0 0 0 3px rgba(176, 138, 63, 0.2);
+}
+.grilla-tienda input[readonly] { background: #f6f1f2; color: var(--apagado); }
+.grilla-tienda label.casilla { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0; font-weight: 400; cursor: pointer; }
+.grilla-tienda .casilla input { width: 18px; height: 18px; accent-color: var(--vino); }
+.casilla-grande { padding: 0.65rem 0.8rem; border: 1px solid var(--linea); border-radius: 8px; background: #fbf7f7; font-weight: 600 !important; }
+.campo-link { display: flex; align-items: center; border: 1px solid var(--linea); border-radius: 8px; background: white; overflow: hidden; }
+.campo-link span { padding: 0 0.1rem 0 0.75rem; color: var(--apagado); font-size: 0.85rem; white-space: nowrap; }
+.grilla-tienda .campo-link input { border: none; border-radius: 0; padding-left: 0.1rem; }
+.opciones-tienda { display: flex; flex-wrap: wrap; gap: 0 1.5rem; margin-bottom: 0.25rem; }
+.colores { display: grid; gap: 0.4rem; }
+.grilla-tienda .colores label { display: flex; align-items: center; gap: 0.6rem; margin: 0; font-weight: 400; }
+.colores input[type="color"] { width: 42px; height: 32px; padding: 2px; border: 1px solid var(--linea); border-radius: 6px; background: white; cursor: pointer; }
+.muestra-marca {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: 10px;
+  background: var(--m-fondo);
+  color: var(--m-texto);
+}
+.muestra-marca strong { font-family: var(--m-fuente); font-size: 1.05rem; }
+.muestra-marca span:not(.muestra-boton) { font-family: var(--m-fuente); font-size: 1.35rem; line-height: 1.15; }
+.muestra-boton {
+  justify-self: start;
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.9rem;
+  border-radius: 999px;
+  background: var(--m-principal);
+  color: white;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+/* Producto: opciones de la tienda (plegadas) */
+.mas-opciones { margin-top: 1rem; padding: 0.6rem 0.8rem; border: 1px solid var(--linea); border-radius: 8px; }
+.mas-opciones summary { font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+.mas-opciones[open] summary { margin-bottom: 0.4rem; }
+.dialogo .mas-opciones label.casilla { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.6rem; font-weight: 400; }
+.dialogo .mas-opciones .casilla input { width: 18px; height: 18px; accent-color: var(--vino); }
+
+.chip-tienda {
+  flex-shrink: 0;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: #e3e8f2;
+  color: #34476b;
+  font-family: var(--fuente-texto);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
 /* ---------- Balance ---------- */
 
 .selector-mes {
@@ -1199,6 +1287,7 @@ button, input, select { font: inherit; color: inherit; }
 @media (max-width: 1100px) {
   .grilla-resumen, .grilla-ventas, .grilla-caja, .grilla-balance { grid-template-columns: 1fr; }
   .tablero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grilla-tienda { grid-template-columns: 1fr; }
   .alerta-plata { grid-template-columns: 1fr; }
   .indicadores.indicadores-3 { grid-template-columns: 1fr; }
   .indicadores-3 .indicador + .indicador { border-left: none; border-top: 1px solid var(--linea); }
@@ -1241,6 +1330,7 @@ button, input, select { font: inherit; color: inherit; }
   .billetes { grid-template-columns: 1fr; }
   .tres-columnas { grid-template-columns: 1fr 1fr; }
   .tablero { grid-template-columns: 1fr; }
+  .estado-tienda { flex-direction: column; align-items: flex-start; }
   .fila-hoy { flex-wrap: wrap; }
   .fila-hoy .item-texto { flex-basis: calc(100% - 7rem); }
   .opciones-entrega { grid-template-columns: 1fr; }

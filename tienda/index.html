@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tienda</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="/tienda-archivos/tienda.css">
+</head>
+<body>
+  <p class="cargando" id="cargando">Cargando la tienda…</p>
+
+  <div class="tienda" id="tienda" hidden>
+    <header class="barra">
+      <a class="marca" href="#" id="marca">
+        <img class="logo" id="logo" alt="" hidden>
+        <span id="nombre-tienda"></span>
+      </a>
+      <nav class="contacto" id="contacto" aria-label="Contacto"></nav>
+      <button class="boton-carrito" id="boton-carrito" type="button">
+        Tu pedido <span class="contador" id="contador-carrito" hidden></span>
+      </button>
+    </header>
+
+    <main>
+      <section class="portada" id="portada">
+        <div class="portada-texto">
+          <h1 id="titulo"></h1>
+          <p class="bajada" id="bajada"></p>
+          <ul class="datos" id="datos"></ul>
+        </div>
+        <div class="portada-imagen" id="portada-imagen" aria-hidden="true"></div>
+      </section>
+
+      <nav class="categorias" id="categorias" aria-label="Categorías"></nav>
+      <section class="catalogo" id="catalogo" aria-live="polite"></section>
+    </main>
+
+    <footer class="pie" id="pie"></footer>
+  </div>
+
+  <button class="barra-pedido" id="barra-pedido" type="button" hidden></button>
+
+  <dialog class="panel" id="panel" aria-labelledby="titulo-panel">
+    <div class="panel-cabecera">
+      <h2 id="titulo-panel">Tu pedido</h2>
+      <button class="cerrar" type="button" id="cerrar-panel" aria-label="Cerrar">×</button>
+    </div>
+
+    <div class="paso" id="paso-carrito">
+      <ul class="lineas" id="lineas"></ul>
+      <p class="vacio" id="carrito-vacio">Todavía no agregaste nada. Elegí productos del catálogo.</p>
+      <div class="total" id="total-carrito"></div>
+      <button class="boton boton-principal" type="button" id="continuar">Continuar</button>
+    </div>
+
+    <form class="paso" id="paso-datos" hidden novalidate>
+      <label for="cliente-nombre">Tu nombre</label>
+      <input id="cliente-nombre" maxlength="100" autocomplete="name" required>
+      <label for="cliente-telefono">Tu WhatsApp</label>
+      <input id="cliente-telefono" type="tel" maxlength="40" autocomplete="tel" placeholder="249 400-1122" required>
+
+      <fieldset class="entregas" id="entregas">
+        <legend>¿Cómo lo recibís?</legend>
+      </fieldset>
+      <div id="bloque-direccion" hidden>
+        <label for="cliente-direccion">Dirección</label>
+        <input id="cliente-direccion" maxlength="150" autocomplete="street-address" placeholder="Calle, número y piso">
+        <label for="cliente-localidad">Localidad</label>
+        <input id="cliente-localidad" maxlength="80" autocomplete="address-level2">
+      </div>
+      <label for="cliente-nota">¿Algo más? (opcional)</label>
+      <input id="cliente-nota" maxlength="300" placeholder="Ej: es para regalo">
+
+      <div class="total" id="total-datos"></div>
+      <p class="aviso-pago" id="aviso-pago"></p>
+      <p class="error" id="error" role="alert"></p>
+      <div class="botones">
+        <button class="boton" type="button" id="volver">Volver</button>
+        <button class="boton boton-principal" type="submit" id="confirmar">Confirmar pedido</button>
+      </div>
+    </form>
+
+    <div class="paso paso-listo" id="paso-listo" hidden>
+      <p class="listo-marca" aria-hidden="true">✓</p>
+      <h3 id="listo-titulo"></h3>
+      <p id="listo-texto"></p>
+      <a class="boton boton-principal" id="listo-whatsapp" target="_blank" rel="noopener">Escribirnos por WhatsApp</a>
+      <button class="boton" type="button" id="seguir">Seguir mirando</button>
+    </div>
+  </dialog>
+
+  <script src="/tienda-archivos/tienda.js"></script>
+</body>
+</html>

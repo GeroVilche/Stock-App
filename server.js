@@ -13,6 +13,7 @@ const {
   MOTIVOS_RECLAMO, obtenerComprasRecientes, obtenerReclamos, registrarReclamo, recibirReposicion,
   FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
   entregarPedido, cancelarPedido, guardarEnvioPedido,
+  obtenerTienda, guardarTienda, obtenerTiendaPublica, slugDe,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -130,6 +131,64 @@ app.post('/logout', async (req, res) => {
   }
   res.clearCookie('sesion');
   res.json({ ok: true });
+});
+
+// ---------- Tienda online (pública: la ve cualquiera, sin login) ----------
+
+// Una misma persona no puede mandar pedidos sin parar.
+const limiteTienda = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  message: { error: 'Hiciste muchos pedidos seguidos. Probá de nuevo en un rato o escribinos por WhatsApp.' },
+});
+
+app.use('/tienda-archivos', express.static(path.join(__dirname, 'tienda')));
+
+app.get('/tienda/:slug', (req, res) => {
+  res.sendFile(path.join(__dirname, 'tienda', 'index.html'));
+});
+
+app.get('/api/tienda/:slug', async (req, res) => {
+  try {
+    const tienda = await obtenerTiendaPublica(req.params.slug);
+    if (!tienda) return res.status(404).json({ error: 'Esta tienda no existe o todavía no está abierta.' });
+    res.json({ config: tienda.config, productos: tienda.productos });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'No se pudo cargar la tienda. Probá de nuevo en unos segundos.' });
+  }
+});
+
+app.post('/api/tienda/:slug/pedidos', limiteTienda, async (req, res) => {
+  try {
+    const tienda = await obtenerTiendaPublica(req.params.slug);
+    if (!tienda) return res.status(404).json({ error: 'Esta tienda no existe o todavía no está abierta.' });
+    const { config, productos } = tienda;
+    const cuerpo = req.body || {};
+
+    // Desde la tienda no se elige cliente existente ni se marca como pagado: el negocio cobra después.
+    const { pedido, error } = leerPedido({ ...cuerpo, clienteId: null, pagado: false }, { desdeTienda: true });
+    if (error) return res.status(400).json({ error });
+    if (!config[pedido.entrega]) return res.status(400).json({ error: 'Esa forma de entrega no está disponible en esta tienda.' });
+    if (String(pedido.cliente.telefono || '').replace(/\D/g, '').length < 8) {
+      return res.status(400).json({ error: 'Dejanos un teléfono con WhatsApp para coordinar el pedido.' });
+    }
+    const enLaTienda = new Set(productos.map((p) => p.id));
+    if (pedido.items.some((item) => !enLaTienda.has(item.productoId))) {
+      return res.status(400).json({ error: 'Alguno de los productos ya no está en la tienda. Recargá la página.' });
+    }
+    // El costo de envío lo pone la tienda (no el visitante). El del correo se coordina aparte.
+    pedido.costoEnvio = pedido.entrega === 'envio' ? config.costo_envio : 0;
+    pedido.fechaEntrega = null;
+    pedido.origen = 'tienda';
+
+    const creado = await crearPedido(tienda.negocioId, pedido);
+    res.status(201).json({ id: creado.id, total: creado.total });
+  } catch (error) {
+    if (error instanceof ErrorVenta) return res.status(error.estado).json({ error: error.message });
+    console.error(error);
+    res.status(500).json({ error: 'No se pudo enviar el pedido. Probá de nuevo o escribinos por WhatsApp.' });
+  }
 });
 
 // ---------- De acá para abajo, todo pide login ----------
@@ -264,6 +323,9 @@ app.post('/entradas', ruta('No se pudo registrar la entrada', async (req, res) =
   res.status(201).json({ mensaje: `Mercadería cargada: ${cantidad} x ${producto.nombre}`, quedan: ahora });
 }));
 
+// Links de fotos: solo https, sin espacios ni comillas.
+const URL_VALIDA = /^https:\/\/[^\s"'<>]{4,490}$/;
+
 // Un número opcional: vacío o ausente es null.
 const opcional = (valor) => (valor === undefined || valor === null || valor === '' ? null : Number(valor));
 
@@ -274,6 +336,10 @@ function leerProducto(cuerpo) {
   const stockMinimo = Number(cuerpo.stockMinimo);
   const precioCosto = opcional(cuerpo.precioCosto);
   const margen = opcional(cuerpo.margen);
+  const imagenUrl = String(cuerpo.imagenUrl || '').trim() || null;
+  const descripcion = String(cuerpo.descripcion || '').trim().slice(0, 300) || null;
+  const enTienda = cuerpo.enTienda !== false;
+  if (imagenUrl && !URL_VALIDA.test(imagenUrl)) return { error: 'El link de la foto tiene que empezar con https://' };
   if (nombre.length < 2 || nombre.length > 120) return { error: 'El nombre tiene que tener entre 2 y 120 caracteres' };
   if (categoria && categoria.length > 60) return { error: 'La categoría puede tener hasta 60 caracteres' };
   if (!(precioVenta > 0)) return { error: 'El precio tiene que ser mayor a 0' };
@@ -281,13 +347,13 @@ function leerProducto(cuerpo) {
   if (precioCosto !== null && !(precioCosto >= 0)) return { error: 'El precio de costo tiene que ser un número de 0 o más' };
   if (margen !== null && !(margen >= 0 && margen <= 10000)) return { error: 'El margen tiene que ser un porcentaje de 0 o más' };
   if (margen !== null && !(precioCosto > 0)) return { error: 'Para mantener un margen, cargá el precio de costo' };
-  return { producto: { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen } };
+  return { producto: { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda } };
 }
 
 app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => {
   const { producto: p, error } = leerProducto(req.body || {});
   if (error) return res.status(400).json({ error });
-  const id = await crearProducto(req.negocioId, p.nombre, p.categoria, p.precioVenta, p.stockMinimo, p.precioCosto, p.margen);
+  const id = await crearProducto(req.negocioId, p.nombre, p.categoria, p.precioVenta, p.stockMinimo, p.precioCosto, p.margen, p);
   res.status(201).json({ mensaje: `Producto creado: ${p.nombre}`, id });
 }));
 
@@ -518,6 +584,64 @@ app.post('/compras/:id/pagar', rutaConValidacion('No se pudo registrar el pago',
   res.json({ mensaje: textoPago(pago) });
 }));
 
+// ---------- Configuración de la tienda ----------
+
+const COLOR_VALIDO = /^#[0-9a-fA-F]{6}$/;
+
+function leerTienda(cuerpo) {
+  const texto = (campo, largo) => String(cuerpo[campo] ?? '').trim().slice(0, largo) || null;
+  const slug = slugDe(cuerpo.slug || '');
+  const nombre = String(cuerpo.nombre || '').trim();
+  const datos = {
+    slug,
+    activa: cuerpo.activa === true,
+    nombre,
+    titulo: texto('titulo', 100),
+    bajada: texto('bajada', 250),
+    logo_url: texto('logo_url', 500),
+    portada_url: texto('portada_url', 500),
+    color_principal: cuerpo.color_principal,
+    color_fondo: cuerpo.color_fondo,
+    color_texto: cuerpo.color_texto,
+    estilo: cuerpo.estilo,
+    whatsapp: texto('whatsapp', 40),
+    instagram: texto('instagram', 60)?.replace(/^@/, '') || null,
+    direccion: texto('direccion', 150),
+    horarios: texto('horarios', 150),
+    retiro: cuerpo.retiro === true,
+    envio: cuerpo.envio === true,
+    correo: cuerpo.correo === true,
+    costo_envio: Math.round(Number(cuerpo.costo_envio || 0) * 100) / 100,
+    zona_envio: texto('zona_envio', 100),
+    texto_pago: texto('texto_pago', 250),
+  };
+  if (slug.length < 3) return { error: 'La dirección de la tienda tiene que tener al menos 3 letras o números.' };
+  if (nombre.length < 2 || nombre.length > 80) return { error: 'El nombre de la tienda tiene que tener entre 2 y 80 caracteres.' };
+  for (const campo of ['color_principal', 'color_fondo', 'color_texto']) {
+    if (!COLOR_VALIDO.test(datos[campo] || '')) return { error: 'Elegí los colores con los selectores de color.' };
+  }
+  if (!['clasica', 'moderna', 'amable'].includes(datos.estilo)) return { error: 'Elegí un estilo de letra.' };
+  for (const campo of ['logo_url', 'portada_url']) {
+    if (datos[campo] && !URL_VALIDA.test(datos[campo])) return { error: 'Los links de logo y portada tienen que empezar con https://' };
+  }
+  if (!datos.retiro && !datos.envio && !datos.correo) return { error: 'Elegí al menos una forma de entrega.' };
+  if (!(datos.costo_envio >= 0)) return { error: 'El costo de envío tiene que ser un número de 0 o más.' };
+  return { datos };
+}
+
+app.get('/mi-tienda', ruta('No se pudo obtener la tienda', async (req, res) => {
+  res.json(await obtenerTienda(req.negocioId));
+}));
+
+app.put('/mi-tienda', rutaConValidacion('No se pudo guardar la tienda', async (req, res) => {
+  const { datos, error } = leerTienda(req.body || {});
+  if (error) return res.status(400).json({ error });
+  // En la demo, el link de la tienda queda fijo (es temporal y lo arma el sistema).
+  if (req.demo) delete datos.slug;
+  const tienda = await guardarTienda(req.negocioId, datos);
+  res.json({ mensaje: tienda.activa ? 'Tienda guardada y abierta' : 'Tienda guardada (está cerrada al público)', tienda });
+}));
+
 // ---------- Reclamos a proveedores ----------
 
 app.get('/compras/recientes', ruta('No se pudieron obtener las compras', async (req, res) => {
@@ -556,7 +680,7 @@ app.post('/reclamos/:id/reposicion', rutaConValidacion('No se pudo registrar la 
 // Texto opcional: recortado y, si queda vacío, null.
 const textoOpcional = (valor, largo) => String(valor ?? '').trim().slice(0, largo) || null;
 
-function leerPedido(cuerpo) {
+function leerPedido(cuerpo, { desdeTienda = false } = {}) {
   const clienteId = cuerpo.clienteId ? Number(cuerpo.clienteId) : null;
   const nombre = String(cuerpo.cliente?.nombre || '').trim();
   const telefono = textoOpcional(cuerpo.cliente?.telefono, 40);
@@ -575,7 +699,7 @@ function leerPedido(cuerpo) {
   if (entrega !== 'retiro' && !String(cuerpo.direccion || '').trim()) return { error: 'Para enviarlo, cargá la dirección.' };
   if (entrega === 'correo' && !String(cuerpo.localidad || '').trim()) return { error: 'Para mandarlo por correo, cargá la localidad.' };
   // Por correo (fuera de la ciudad) se cobra todo antes de despachar, y no en efectivo.
-  if (entrega === 'correo' && !pagado) return { error: 'Los envíos por correo se cobran completos antes de despacharlos.' };
+  if (entrega === 'correo' && !pagado && !desdeTienda) return { error: 'Los envíos por correo se cobran completos antes de despacharlos.' };
   if (entrega === 'correo' && medio === 'efectivo') return { error: 'Un envío por correo no se puede cobrar en efectivo.' };
   if (pagado && !MEDIOS_PAGO.includes(medio)) return { error: 'Elegí con qué pagó el cliente.' };
 
