@@ -224,6 +224,9 @@ ALTER TABLE productos ADD COLUMN en_tienda BOOLEAN NOT NULL DEFAULT true;
 -- De dónde vino cada pedido: cargado en el local o comprado en la tienda.
 ALTER TABLE pedidos ADD COLUMN origen VARCHAR(10) NOT NULL DEFAULT 'local' CHECK (origen IN ('local', 'tienda'));
 
+-- Aviso del tope del monotributo
+ALTER TABLE negocios ADD COLUMN tope_monotributo NUMERIC(14,2) CHECK (tope_monotributo > 0);
+
 -- Datos de ejemplo
 INSERT INTO negocios (nombre, ciudad) VALUES ('Vinoteca de prueba', 'Tandil');
 

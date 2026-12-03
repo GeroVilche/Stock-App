@@ -281,9 +281,15 @@
 
       <!-- BALANCE -->
       <section class="vista" id="vista-balance" hidden>
-        <div class="selector-mes">
-          <label for="mes-balance">Mes</label>
-          <input type="month" id="mes-balance">
+        <div class="barra-balance">
+          <div class="selector-mes">
+            <label for="mes-balance">Mes</label>
+            <input type="month" id="mes-balance">
+          </div>
+          <a class="btn btn-claro btn-chico" id="btn-exportar" download>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+            Exportar el mes a Excel
+          </a>
         </div>
 
         <div class="indicadores indicadores-3">
@@ -303,6 +309,27 @@
             <span class="indicador-detalle">lo que entró menos lo que salió</span>
           </div>
         </div>
+
+        <section class="panel panel-monotributo" id="panel-monotributo">
+          <div class="panel-cabecera">
+            <h2>Tope del monotributo</h2>
+            <span class="panel-nota" id="monotributo-periodo"></span>
+          </div>
+          <div class="monotributo">
+            <div class="monotributo-avance">
+              <p class="monotributo-texto" id="monotributo-texto"></p>
+              <div class="monotributo-barra" aria-hidden="true"><span id="monotributo-relleno"></span></div>
+            </div>
+            <form class="monotributo-form" id="form-monotributo">
+              <label for="monotributo-tope">Tope anual de tu categoría</label>
+              <div class="fila-cobro">
+                <input type="number" id="monotributo-tope" min="1" step="0.01" placeholder="Te lo dice tu contador">
+                <button class="btn btn-claro" type="submit">Guardar</button>
+              </div>
+            </form>
+          </div>
+          <p class="panel-texto panel-texto-final">Cuenta lo registrado en el sistema. Los topes cambian dos veces por año: actualizalo cuando tu contador te avise.</p>
+        </section>
 
         <section class="panel">
           <div class="panel-cabecera">

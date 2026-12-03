@@ -1126,6 +1126,26 @@ button, input, select { font: inherit; color: inherit; }
   #dialogo-reparto::backdrop { display: none; }
 }
 
+/* ---------- Exportar y monotributo (Balance) ---------- */
+
+.barra-balance { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.barra-balance .selector-mes { margin-bottom: 0; }
+.barra-balance a.btn { display: inline-flex; align-items: center; gap: 0.4rem; text-decoration: none; }
+.panel-monotributo { margin-bottom: 1.25rem; }
+.monotributo { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.5rem; align-items: end; }
+.monotributo-texto { margin: 0 0 0.6rem; }
+.monotributo-texto strong { font-family: var(--fuente-titulos); font-size: 1.3rem; }
+.monotributo-texto .sub { margin-top: 0.2rem; font-size: 0.85rem; }
+.monotributo-barra { height: 10px; border-radius: 5px; background: #efe7e8; overflow: hidden; }
+.monotributo-barra span { display: block; height: 100%; border-radius: 5px; background: var(--botella); transition: width 300ms ease; }
+.es-cerca .monotributo-barra span { background: var(--laton); }
+.es-pasado .monotributo-barra span { background: var(--vino); }
+.es-cerca .monotributo-texto .sub { color: #8a6a24; font-weight: 600; }
+.es-pasado .monotributo-texto .sub { color: var(--vino); font-weight: 600; }
+.monotributo-form label { display: block; margin-bottom: 0.35rem; font-size: 0.85rem; font-weight: 500; }
+.monotributo-form input { width: 100%; height: 42px; padding: 0 0.75rem; border: 1px solid var(--linea); border-radius: 8px; background: white; }
+.monotributo-form input:focus { outline: none; border-color: var(--laton); box-shadow: 0 0 0 3px rgba(176, 138, 63, 0.2); }
+
 /* ---------- Mi tienda ---------- */
 
 .estado-tienda {
@@ -1330,6 +1350,7 @@ button, input, select { font: inherit; color: inherit; }
   .billetes { grid-template-columns: 1fr; }
   .tres-columnas { grid-template-columns: 1fr 1fr; }
   .tablero { grid-template-columns: 1fr; }
+  .monotributo { grid-template-columns: 1fr; }
   .estado-tienda { flex-direction: column; align-items: flex-start; }
   .fila-hoy { flex-wrap: wrap; }
   .fila-hoy .item-texto { flex-basis: calc(100% - 7rem); }

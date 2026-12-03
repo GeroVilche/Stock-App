@@ -1262,6 +1262,68 @@ async function obtenerTiendaPublica(slug) {
   return { negocioId, config: { ...config, costo_envio: Number(config.costo_envio) }, productos: productos.rows };
 }
 
+// ---------- Exportar para el contador ----------
+
+// Todo lo de un mes, ordenado por fecha: ventas (con sus productos), gastos y compras.
+async function obtenerDatosExportacion(negocioId, mes) {
+  const [ventas, gastos, compras] = await Promise.all([
+    pool.query(
+      `SELECT v.id, v.pedido_id, to_char(v.fecha, 'DD/MM/YYYY') AS fecha, to_char(v.fecha, 'HH24:MI') AS hora,
+              v.total::float AS total,
+              COALESCE(
+                (SELECT json_agg(json_build_object('nombre', p.nombre, 'categoria', p.categoria,
+                                                   'cantidad', m.cantidad, 'precio', m.precio_unitario::float) ORDER BY m.id)
+                 FROM movimientos m JOIN productos p ON p.id = m.producto_id WHERE m.venta_id = v.id),
+                (SELECT json_agg(json_build_object('nombre', p.nombre, 'categoria', p.categoria,
+                                                   'cantidad', pi.cantidad, 'precio', pi.precio::float) ORDER BY pi.id)
+                 FROM pedido_items pi JOIN productos p ON p.id = pi.producto_id WHERE pi.pedido_id = v.pedido_id),
+                '[]') AS items,
+              (SELECT json_agg(json_build_object('medio', vp.medio, 'monto', vp.monto::float) ORDER BY vp.id)
+               FROM venta_pagos vp WHERE vp.venta_id = v.id) AS pagos
+       FROM ventas v
+       WHERE v.negocio_id = $1 AND v.fecha >= to_date($2, 'YYYY-MM') AND v.fecha < to_date($2, 'YYYY-MM') + interval '1 month'
+       ORDER BY v.fecha, v.id`,
+      [negocioId, mes]
+    ),
+    pool.query(
+      `SELECT to_char(g.fecha, 'DD/MM/YYYY') AS fecha, COALESCE(c.nombre, 'Sin categoría') AS categoria,
+              g.descripcion, g.medio, g.monto::float AS monto
+       FROM gastos g LEFT JOIN categorias_gasto c ON c.id = g.categoria_id
+       WHERE g.negocio_id = $1 AND g.fecha >= to_date($2, 'YYYY-MM') AND g.fecha < to_date($2, 'YYYY-MM') + interval '1 month'
+       ORDER BY g.fecha, g.id`,
+      [negocioId, mes]
+    ),
+    pool.query(
+      `SELECT c.id, to_char(c.fecha, 'DD/MM/YYYY') AS fecha, pr.nombre AS proveedor, c.total::float AS total,
+              to_char(c.vence, 'DD/MM/YYYY') AS vence, ${COMPRA_PAGADA} AS pagada
+       FROM compras c JOIN proveedores pr ON pr.id = c.proveedor_id
+       WHERE c.negocio_id = $1 AND c.fecha >= to_date($2, 'YYYY-MM') AND c.fecha < to_date($2, 'YYYY-MM') + interval '1 month'
+       ORDER BY c.fecha, c.id`,
+      [negocioId, mes]
+    ),
+  ]);
+  return { ventas: ventas.rows, gastos: gastos.rows, compras: compras.rows };
+}
+
+// ---------- Tope del monotributo ----------
+
+// Lo vendido en los últimos 12 meses (lo registrado en el sistema) contra el tope que cargó el dueño.
+async function obtenerMonotributo(negocioId) {
+  const resultado = await pool.query(
+    `SELECT n.tope_monotributo::float AS tope,
+            COALESCE((SELECT SUM(total) FROM ventas
+                      WHERE negocio_id = $1 AND fecha >= CURRENT_DATE - interval '12 months'), 0)::float AS vendido,
+            to_char(CURRENT_DATE - interval '12 months', 'DD/MM/YYYY') AS desde
+     FROM negocios n WHERE n.id = $1`,
+    [negocioId]
+  );
+  return resultado.rows[0];
+}
+
+async function guardarTopeMonotributo(negocioId, tope) {
+  await pool.query('UPDATE negocios SET tope_monotributo = $2 WHERE id = $1', [negocioId, tope]);
+}
+
 // ---------- Demo pública ----------
 
 // Productos de la vinoteca de ejemplo: [nombre, categoría, costo, precio, mínimo, stock inicial]
@@ -1632,5 +1694,6 @@ module.exports = {
   FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
   entregarPedido, cancelarPedido, guardarEnvioPedido,
   obtenerTienda, guardarTienda, obtenerTiendaPublica, slugDe,
+  obtenerDatosExportacion, obtenerMonotributo, guardarTopeMonotributo,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 };

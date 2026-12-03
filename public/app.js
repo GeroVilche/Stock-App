@@ -24,6 +24,7 @@ const estado = {
   clientes: [],
   filtroHistorial: 'todos',
   negocio: '',
+  monotributo: null,
   tienda: null,
   esDemo: false,
 };
@@ -145,9 +146,62 @@ async function cargarTodo() {
 }
 
 async function cargarBalance() {
-  estado.balance = await api(`/balance?mes=${estado.mesBalance}`);
+  const [balance, monotributo] = await Promise.all([
+    api(`/balance?mes=${estado.mesBalance}`),
+    api('/monotributo'),
+  ]);
+  estado.balance = balance;
+  estado.monotributo = monotributo;
+  $('#btn-exportar').href = `/exportar?mes=${estado.mesBalance}`;
   dibujarBalance();
+  dibujarMonotributo();
 }
+
+// ---------- Tope del monotributo ----------
+
+function dibujarMonotributo() {
+  const m = estado.monotributo;
+  const panel = $('#panel-monotributo');
+  $('#monotributo-periodo').textContent = `Ventas desde el ${m.desde}`;
+  if (document.activeElement !== $('#monotributo-tope')) $('#monotributo-tope').value = m.tope ?? '';
+  if (!m.tope) {
+    panel.className = 'panel panel-monotributo';
+    $('#monotributo-texto').innerHTML = `En los últimos 12 meses vendiste <strong>${dinero.format(m.vendido)}</strong>. Cargá el tope de tu categoría y te avisamos cuando te estés acercando.`;
+    $('#monotributo-relleno').style.width = '0%';
+    return;
+  }
+  const porcentaje = Math.round((m.vendido / m.tope) * 100);
+  let nivel = 'es-bien';
+  let aviso = `Vas bien: te quedan ${dinero.format(Math.max(m.tope - m.vendido, 0))} hasta el tope.`;
+  if (porcentaje >= 100) {
+    nivel = 'es-pasado';
+    aviso = 'Pasaste el tope de tu categoría: hablalo con tu contador.';
+  } else if (porcentaje >= 80) {
+    nivel = 'es-cerca';
+    aviso = `Te estás acercando al tope: quedan ${dinero.format(m.tope - m.vendido)}. Conviene avisarle a tu contador.`;
+  }
+  panel.className = `panel panel-monotributo ${nivel}`;
+  $('#monotributo-texto').innerHTML = `<strong>${porcentaje}%</strong> del tope · ${dinero.format(m.vendido)} de ${dinero.format(m.tope)}<span class="sub">${aviso}</span>`;
+  $('#monotributo-relleno').style.width = `${Math.min(porcentaje, 100)}%`;
+}
+
+$('#form-monotributo').addEventListener('submit', async (evento) => {
+  evento.preventDefault();
+  const boton = evento.target.querySelector('[type="submit"]');
+  boton.disabled = true;
+  try {
+    const valor = $('#monotributo-tope').value;
+    const datos = await api('/monotributo', { method: 'PUT', body: JSON.stringify({ tope: valor === '' ? null : Number(valor) }) });
+    estado.monotributo = datos;
+    avisar(`${datos.mensaje}.`);
+    $('#monotributo-tope').blur();
+    dibujarMonotributo();
+  } catch (error) {
+    avisar(error.message, true);
+  } finally {
+    boton.disabled = false;
+  }
+});
 
 function dibujar() {
   dibujarIndicadores();

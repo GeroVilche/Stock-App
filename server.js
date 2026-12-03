@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
+const ExcelJS = require('exceljs');
 const {
   obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
   buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto,
@@ -14,6 +15,7 @@ const {
   FORMAS_ENTREGA, obtenerClientes, obtenerPedidos, crearPedido, avanzarPedido, cobrarPedido,
   entregarPedido, cancelarPedido, guardarEnvioPedido,
   obtenerTienda, guardarTienda, obtenerTiendaPublica, slugDe,
+  obtenerDatosExportacion, obtenerMonotributo, guardarTopeMonotributo,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
 
@@ -582,6 +584,101 @@ app.post('/compras/:id/pagar', rutaConValidacion('No se pudo registrar el pago',
   if (!MEDIOS_PAGO.includes(req.body?.medio)) return res.status(400).json({ error: 'Elegí con qué se pagó.' });
   const pago = await pagarCompra(req.negocioId, Number.parseInt(req.params.id, 10) || 0, req.body.medio);
   res.json({ mensaje: textoPago(pago) });
+}));
+
+// ---------- Exportar a Excel (para el contador) ----------
+
+const NOMBRES_MEDIO = { efectivo: 'Efectivo', transferencia: 'Transferencia', debito: 'Débito', credito: 'Crédito', mercadopago: 'Mercado Pago' };
+const FORMATO_PESOS = '"$"#,##0.00';
+
+// Una hoja con encabezado en negrita, fila fija arriba, filtros y anchos de columna.
+function agregarHoja(libro, nombre, columnas, filas) {
+  const hoja = libro.addWorksheet(nombre, { views: [{ state: 'frozen', ySplit: 1 }] });
+  hoja.columns = columnas.map(([titulo, clave, ancho, esPlata]) => ({
+    header: titulo, key: clave, width: ancho, style: esPlata ? { numFmt: FORMATO_PESOS } : {},
+  }));
+  hoja.getRow(1).font = { bold: true };
+  hoja.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECD6DA' } };
+  for (const fila of filas) hoja.addRow(fila);
+  if (filas.length) hoja.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columnas.length } };
+  return hoja;
+}
+
+app.get('/exportar', ruta('No se pudo armar el Excel', async (req, res) => {
+  const mes = leerMes(req.query.mes);
+  const [{ ventas, gastos, compras }, negocio] = await Promise.all([
+    obtenerDatosExportacion(req.negocioId, mes),
+    obtenerNegocio(req.negocioId),
+  ]);
+  const medios = (v) => (v.pagos || []).map((p) => NOMBRES_MEDIO[p.medio] || p.medio).join(' + ');
+  const libro = new ExcelJS.Workbook();
+  libro.creator = 'Sistema de stock';
+
+  // Resumen del mes
+  const porMedio = {};
+  for (const v of ventas) for (const p of v.pagos || []) porMedio[p.medio] = (porMedio[p.medio] || 0) + p.monto;
+  const totalVentas = ventas.reduce((suma, v) => suma + v.total, 0);
+  const totalGastos = gastos.reduce((suma, g) => suma + g.monto, 0);
+  const totalCompras = compras.reduce((suma, c) => suma + c.total, 0);
+  const resumen = libro.addWorksheet('Resumen');
+  resumen.columns = [{ width: 34 }, { width: 18, style: { numFmt: FORMATO_PESOS } }];
+  resumen.addRow([`${negocio.nombre} · ${mes.slice(5)}/${mes.slice(0, 4)}`]).font = { bold: true, size: 13 };
+  resumen.addRow(['Lo registrado en el sistema. Para facturación y declaraciones, consultá con tu contador.']).font = { italic: true, color: { argb: 'FF7B676B' } };
+  resumen.addRow([]);
+  resumen.addRow(['Ventas', totalVentas]).font = { bold: true };
+  resumen.addRow(['Cantidad de ventas', ventas.length]).getCell(2).numFmt = '0';
+  for (const [medio, monto] of Object.entries(porMedio)) resumen.addRow([`   ${NOMBRES_MEDIO[medio] || medio}`, monto]);
+  resumen.addRow([]);
+  resumen.addRow(['Gastos', totalGastos]).font = { bold: true };
+  resumen.addRow(['Compras a proveedores', totalCompras]).font = { bold: true };
+
+  agregarHoja(libro, 'Ventas', [
+    ['Fecha', 'fecha', 12], ['Hora', 'hora', 8], ['N°', 'numero', 14], ['Productos', 'productos', 50],
+    ['Medio de pago', 'medio', 22], ['Total', 'total', 14, true],
+  ], ventas.map((v) => ({
+    fecha: v.fecha, hora: v.hora, numero: v.pedido_id ? `Pedido #${v.pedido_id}` : `Venta #${v.id}`,
+    productos: (v.items || []).map((i) => `${i.cantidad} ${i.nombre}`).join(', '), medio: medios(v), total: v.total,
+  })));
+
+  agregarHoja(libro, 'Productos vendidos', [
+    ['Fecha', 'fecha', 12], ['Hora', 'hora', 8], ['N°', 'numero', 14], ['Producto', 'producto', 34],
+    ['Categoría', 'categoria', 16], ['Cantidad', 'cantidad', 10], ['Precio unitario', 'precio', 16, true], ['Subtotal', 'subtotal', 14, true],
+  ], ventas.flatMap((v) => (v.items || []).map((i) => ({
+    fecha: v.fecha, hora: v.hora, numero: v.pedido_id ? `Pedido #${v.pedido_id}` : `Venta #${v.id}`,
+    producto: i.nombre, categoria: i.categoria || '', cantidad: i.cantidad, precio: i.precio, subtotal: i.cantidad * i.precio,
+  }))));
+
+  agregarHoja(libro, 'Gastos', [
+    ['Fecha', 'fecha', 12], ['Categoría', 'categoria', 28], ['Descripción', 'descripcion', 40],
+    ['Medio de pago', 'medio', 16], ['Monto', 'monto', 14, true],
+  ], gastos.map((g) => ({ ...g, descripcion: g.descripcion || '', medio: NOMBRES_MEDIO[g.medio] || g.medio })));
+
+  agregarHoja(libro, 'Compras', [
+    ['Fecha', 'fecha', 12], ['N°', 'numero', 12], ['Proveedor', 'proveedor', 30], ['Total', 'total', 14, true],
+    ['Vence', 'vence', 12], ['Estado', 'estado', 12],
+  ], compras.map((c) => ({ ...c, numero: `Compra #${c.id}`, estado: c.pagada ? 'Pagada' : 'A pagar' })));
+
+  const archivo = `${slugDe(negocio.nombre)}-${mes}.xlsx`;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${archivo}"`);
+  await libro.xlsx.write(res);
+  res.end();
+}));
+
+// ---------- Tope del monotributo ----------
+
+app.get('/monotributo', ruta('No se pudo calcular el monotributo', async (req, res) => {
+  res.json(await obtenerMonotributo(req.negocioId));
+}));
+
+app.put('/monotributo', ruta('No se pudo guardar el tope', async (req, res) => {
+  const valor = req.body?.tope;
+  const tope = valor === null || valor === '' || valor === undefined ? null : Math.round(Number(valor) * 100) / 100;
+  if (tope !== null && !(tope > 0 && tope < 1e12)) {
+    return res.status(400).json({ error: 'El tope tiene que ser un número mayor a 0 (o dejalo vacío para sacarlo).' });
+  }
+  await guardarTopeMonotributo(req.negocioId, tope);
+  res.json({ mensaje: tope ? `Tope guardado: ${pesos.format(tope)} por año` : 'Tope borrado', ...(await obtenerMonotributo(req.negocioId)) });
 }));
 
 // ---------- Configuración de la tienda ----------
