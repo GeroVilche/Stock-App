@@ -2591,6 +2591,7 @@ $('#btn-salir').addEventListener('click', async () => {
 // ---------- Arranque ----------
 
 async function iniciar() {
+  $('#marca-sello').innerHTML = iconoRubro(document.documentElement.dataset.rubro); // el último conocido
   mostrarVista();
   estado.mesBalance = mesArgentina();
   $('#mes-balance').value = estado.mesBalance;
@@ -2604,6 +2605,10 @@ async function iniciar() {
     estado.esDemo = Boolean(negocio.demo);
     estado.modulos = negocio.modulos;
     aplicarModulos();
+    // Colores e ícono del rubro. Se recuerda para la próxima vez que se abra la página.
+    document.documentElement.dataset.rubro = negocio.rubro;
+    localStorage.setItem('rubro', negocio.rubro);
+    $('#marca-sello').innerHTML = iconoRubro(negocio.rubro);
     mostrarVista();
     $('#nombre-negocio').textContent = negocio.nombre;
     document.title = `Stock de ${negocio.nombre}`;

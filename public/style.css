@@ -1,24 +1,72 @@
 /* =========================================================
-   Paleta "Bodega". Para adaptar el sistema a otro negocio,
-   alcanza con cambiar estas variables.
+   Colores. Cada rubro tiene su paleta (más abajo): el sistema
+   entero cambia con solo poner data-rubro en el <body>.
+   La de :root es la neutra ("general"): la del inicio y la de
+   los negocios reales que no eligieron rubro.
    ========================================================= */
 :root {
-  --lateral: #2a1118;          /* barra lateral: bordó casi negro */
-  --lateral-texto: #ecdfe0;
-  --lateral-apagado: #a88b91;
-  --lateral-activo: #3d1a23;
-  --papel: #f3edee;            /* fondo general */
-  --superficie: #fffdfc;       /* paneles */
-  --tinta: #26191c;            /* texto principal */
-  --apagado: #7b676b;          /* texto secundario */
-  --linea: #e7dcdd;
-  --vino: #7a1f2e;             /* ventas, alertas, botón principal */
-  --vino-suave: #ecd6da;
+  --lateral: #1f2b33;          /* barra lateral */
+  --lateral-texto: #e3e8ea;
+  --lateral-apagado: #8fa0a8;
+  --lateral-activo: #2c3b45;
+  --papel: #f0efeb;            /* fondo general */
+  --superficie: #fffefc;       /* paneles */
+  --tinta: #1f2528;            /* texto principal */
+  --apagado: #6b7276;          /* texto secundario */
+  --linea: #e2e0da;
+  --vino: #b0452a;             /* ventas, alertas, botón principal (el nombre viene de la vinoteca) */
+  --vino-suave: #f1dcd3;
   --botella: #3e6a4b;          /* stock que está bien, entradas */
   --botella-suave: #deebe1;
-  --laton: #b08a3f;            /* la marca del mínimo */
+  --laton: #c99a3b;            /* la marca del mínimo */
+  --escena-relleno: #3d5361;   /* el dibujo del inicio: lo que hay */
+  --escena-bajo: #d06a4c;      /* ...y lo que está por debajo del mínimo */
   --fuente-titulos: 'Spectral', Georgia, serif;
   --fuente-texto: 'Instrument Sans', system-ui, sans-serif;
+}
+
+/* Tonos que salen de la paleta (así no hay que repetirlos en cada rubro) */
+:root, [data-rubro] {
+  --vino-oscuro: color-mix(in srgb, var(--vino) 82%, black);
+  --tenue: color-mix(in srgb, var(--vino) 3%, var(--superficie));
+  --tenue-vino: color-mix(in srgb, var(--vino) 6%, var(--superficie));
+  --hueco: color-mix(in srgb, var(--tinta) 6%, var(--papel));
+}
+
+/* Vinoteca: bordó y latón, como una bodega */
+[data-rubro="vinoteca"] {
+  --lateral: #2a1118; --lateral-texto: #ecdfe0; --lateral-apagado: #a88b91; --lateral-activo: #3d1a23;
+  --papel: #f3edee; --superficie: #fffdfc; --tinta: #26191c; --apagado: #7b676b; --linea: #e7dcdd;
+  --vino: #7a1f2e; --vino-suave: #ecd6da; --laton: #b08a3f;
+  --escena-relleno: #5c1a26; --escena-bajo: #a3293d;
+}
+/* Kiosco: azul profundo con el rojo y el amarillo de los envoltorios */
+[data-rubro="kiosco"] {
+  --lateral: #1d2450; --lateral-texto: #e6e8f5; --lateral-apagado: #9aa0c8; --lateral-activo: #2b3468;
+  --papel: #f2f1f6; --superficie: #fffeff; --tinta: #1d1f2e; --apagado: #6c6f82; --linea: #e1e0ea;
+  --vino: #d23c2f; --vino-suave: #f7d9d5; --laton: #f0b323;
+  --escena-relleno: #3d4a9c; --escena-bajo: #e8503f;
+}
+/* Almacén: oliva y madera, como los estantes de un almacén de barrio */
+[data-rubro="almacen"] {
+  --lateral: #262d1c; --lateral-texto: #eceee0; --lateral-apagado: #a3a88c; --lateral-activo: #353d27;
+  --papel: #f2f0e6; --superficie: #fffffa; --tinta: #23251b; --apagado: #6f705e; --linea: #e3dfcf;
+  --vino: #a8492a; --vino-suave: #efd9cd; --laton: #c79a2c;
+  --escena-relleno: #6b7a3a; --escena-bajo: #c8643c;
+}
+/* Distribuidora: azul de depósito y amarillo de seguridad */
+[data-rubro="distribuidora"] {
+  --lateral: #18222e; --lateral-texto: #e2e8ef; --lateral-apagado: #8b9bb0; --lateral-activo: #243243;
+  --papel: #eef0f2; --superficie: #fdfeff; --tinta: #1b2129; --apagado: #66707c; --linea: #dde2e7;
+  --vino: #c0392b; --vino-suave: #f3d8d4; --laton: #e6a817;
+  --escena-relleno: #34587e; --escena-bajo: #d9503f;
+}
+/* Pet shop: verde petróleo y coral */
+[data-rubro="petshop"] {
+  --lateral: #17363a; --lateral-texto: #e1eeee; --lateral-apagado: #8fb0b0; --lateral-activo: #22474c;
+  --papel: #eff3f1; --superficie: #fdfffe; --tinta: #1a2524; --apagado: #627371; --linea: #dbe3e0;
+  --vino: #d4573b; --vino-suave: #f6dcd3; --laton: #e0a33a;
+  --escena-relleno: #2f6b6b; --escena-bajo: #e47458;
 }
 
 * { box-sizing: border-box; }
@@ -240,7 +288,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .btn:disabled { opacity: 0.6; cursor: wait; }
 .btn-vino { background: var(--vino); color: white; }
-.btn-vino:hover { background: #651826; }
+.btn-vino:hover { background: var(--vino-oscuro); }
 .btn-botella { background: var(--botella); color: white; }
 .btn-botella:hover { background: #33593e; }
 .btn-claro { background: var(--superficie); border-color: var(--linea); color: var(--tinta); }
@@ -385,7 +433,7 @@ button, input, select { font: inherit; color: inherit; }
 .tabla tbody tr:last-child td { border-bottom: none; }
 .tabla .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sub { display: block; color: var(--apagado); font-size: 0.8rem; }
-.fila-baja { background: #fbf3f4; }
+.fila-baja { background: var(--tenue-vino); }
 .vacio { padding: 1.5rem 1.25rem; color: var(--apagado); text-align: center; list-style: none; }
 
 /* El nivel de la botella: el detalle distintivo del sistema. */
@@ -407,7 +455,7 @@ button, input, select { font: inherit; color: inherit; }
   flex: 1;
   height: 10px;
   border-radius: 999px;
-  background: #efe5e6;
+  background: var(--hueco);
 }
 .nivel-lleno {
   position: absolute;
@@ -569,13 +617,13 @@ button, input, select { font: inherit; color: inherit; }
   stroke-width: 1.5;
 }
 .botellas .vino {
-  fill: #5c1a26;
+  fill: var(--escena-relleno);
   transform-box: fill-box;
   transform-origin: bottom;
   transform: scaleY(var(--nivel));
   animation: llenar 1.4s cubic-bezier(.3, .7, .2, 1) var(--demora) both;
 }
-.botellas .vino.es-bajo { fill: #a3293d; }
+.botellas .vino.es-bajo { fill: var(--escena-bajo); }
 .botellas .minimo {
   stroke: var(--laton);
   stroke-width: 2;
@@ -583,6 +631,19 @@ button, input, select { font: inherit; color: inherit; }
 }
 .botellas .minimo.es-bajo { stroke-dasharray: none; }
 .botellas .estante { stroke: var(--lateral-activo); stroke-width: 2; }
+/* Detalles de los envases (tapa del frasco, borde de la bolsa, aros de la lata) */
+.botellas .huella { fill: var(--lateral-texto); opacity: 0.55; }
+.botellas .tapa { fill: var(--lateral-activo); stroke: var(--lateral-apagado); stroke-width: 1.5; }
+/* Cajas apiladas: cada una aparece de abajo hacia arriba */
+.botellas .caja rect { fill: var(--escena-relleno); }
+.botellas .caja path { stroke: var(--lateral); stroke-width: 2; opacity: 0.45; }
+.botellas .caja.es-bajo rect { fill: var(--escena-bajo); }
+.botellas .caja { animation: apilar 0.5s cubic-bezier(.3, .7, .2, 1) var(--demora) both; }
+.botellas .pallet { fill: none; stroke: var(--lateral-apagado); stroke-width: 2.5; }
+@keyframes apilar {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: none; }
+}
 @keyframes llenar {
   from { transform: scaleY(0); }
   to { transform: scaleY(var(--nivel)); }
@@ -625,7 +686,9 @@ button, input, select { font: inherit; color: inherit; }
 }
 .demo-acceso p { margin: 0 0 0.9rem; color: var(--apagado); font-size: 0.9rem; }
 .demo-rubros { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 0.5rem; }
-.demo-rubros .btn { height: 44px; }
+.demo-rubros .btn { height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; }
+.demo-rubros .btn svg { flex: none; color: var(--apagado); }
+.demo-rubros .btn-vino svg { color: inherit; }
 .demo-rubros .btn[hidden] { display: none; }
 .demo-rubros.es-uno { grid-template-columns: 1fr; }
 .demo-acceso .btn-texto { display: block; margin: 0.8rem auto 0; }
@@ -654,7 +717,7 @@ button, input, select { font: inherit; color: inherit; }
   margin: 0.1rem 0;
   padding: 0.1rem 0.55rem;
   border-radius: 999px;
-  background: #efe7e8;
+  background: var(--hueco);
   color: var(--tinta);
   font-size: 0.78rem;
   font-weight: 600;
@@ -767,7 +830,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .pagos legend { margin-bottom: 0.4rem; font-size: 0.85rem; font-weight: 500; }
 .pago { display: grid; grid-template-columns: 1fr 140px; gap: 0.5rem; margin-bottom: 0.5rem; }
-.dialogo .pago input[readonly] { background: #f6f1f2; color: var(--apagado); }
+.dialogo .pago input[readonly] { background: var(--tenue); color: var(--apagado); }
 .btn-texto {
   padding: 0;
   border: none;
@@ -841,13 +904,13 @@ button, input, select { font: inherit; color: inherit; }
 
 /* Contador de billetes (ventana de cierre) */
 .contado-cabecera { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
-.dialogo input[readonly]#cierre-contado { background: #f6f1f2; font-weight: 600; }
+.dialogo input[readonly]#cierre-contado { background: var(--tenue); font-weight: 600; }
 .contador-billetes {
   margin-top: 0.6rem;
   padding: 0.75rem 0.9rem 0.9rem;
   border: 1px solid var(--linea);
   border-radius: 10px;
-  background: #fbf7f7;
+  background: var(--tenue);
 }
 .contador-billetes[hidden] { display: none; }
 .contador-ayuda { margin: 0 0 0.5rem; color: var(--apagado); font-size: 0.82rem; }
@@ -881,7 +944,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .alerta-plata h2 { font-size: 1rem; color: var(--botella); }
 .alerta-plata p { margin: 0.3rem 0 0; color: var(--apagado); font-size: 0.85rem; }
-.alerta-plata.es-peligro { border-color: #e3c2c8; border-left-color: var(--vino); background: var(--vino-suave); }
+.alerta-plata.es-peligro { border-color: color-mix(in srgb, var(--vino) 25%, white); border-left-color: var(--vino); background: var(--vino-suave); }
 .alerta-plata.es-peligro h2 { color: var(--vino); }
 .alerta-barras { display: grid; gap: 0.5rem; }
 .alerta-fila {
@@ -972,7 +1035,7 @@ button, input, select { font: inherit; color: inherit; }
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--linea);
   border-radius: 8px;
-  background: #fbf7f7;
+  background: var(--tenue);
   font-size: 0.82rem;
   font-weight: 400;
   line-height: 1.35;
@@ -1005,7 +1068,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .dialogo .opcion input { width: 16px; height: 16px; margin-top: 3px; flex-shrink: 0; accent-color: var(--vino); }
 .dialogo .opcion strong { font-weight: 600; }
-.opcion:has(input:checked) { border-color: var(--vino); background: #fbf3f4; }
+.opcion:has(input:checked) { border-color: var(--vino); background: var(--tenue-vino); }
 .reclamo-valor { margin: 0.75rem 0 0; font-weight: 600; }
 .reclamo-valor:empty { display: none; }
 .reclamo-valor.es-error { color: var(--vino); font-weight: 500; }
@@ -1042,7 +1105,7 @@ button, input, select { font: inherit; color: inherit; }
   min-width: 0;
   padding: 0.75rem;
   border-radius: 12px;
-  background: #ebe3e4;
+  background: var(--hueco);
 }
 .columna-tablero h3 {
   display: flex;
@@ -1062,7 +1125,7 @@ button, input, select { font: inherit; color: inherit; }
   font-size: 0.85rem;
   cursor: pointer;
 }
-.tarjeta-pedido:hover { border-color: #cdbcbf; }
+.tarjeta-pedido:hover { border-color: color-mix(in srgb, var(--tinta) 22%, var(--linea)); }
 .tarjeta-pedido.es-hoy { border-left: 3px solid var(--laton); border-radius: 0 10px 10px 0; }
 .tarjeta-cabecera { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
 .tarjeta-cabecera strong { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1116,7 +1179,7 @@ button, input, select { font: inherit; color: inherit; }
   display: inline-block;
   padding: 0.15rem 0.55rem;
   border-radius: 999px;
-  background: #efe7e8;
+  background: var(--hueco);
   font-size: 0.75rem;
   font-weight: 600;
 }
@@ -1125,7 +1188,7 @@ button, input, select { font: inherit; color: inherit; }
 .estado-en_camino { background: #e3e8f2; color: #34476b; }
 .estado-nuevo, .estado-preparando { background: #f8efdc; color: #6b5220; }
 .fila-clic { cursor: pointer; }
-.fila-clic:hover td { background: #faf6f6; }
+.fila-clic:hover td { background: var(--tenue); }
 .texto-reservado { color: #8a6a24; font-weight: 600; }
 .texto-pendiente { color: #8a6a24; font-weight: 600; }
 
@@ -1145,7 +1208,7 @@ button, input, select { font: inherit; color: inherit; }
 .lineas-pedido li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.3rem 0; font-variant-numeric: tabular-nums; }
 .lineas-pedido .total-pedido { margin-top: 0.25rem; padding-top: 0.5rem; border-top: 1px dashed var(--apagado); }
 .lineas-pedido .total-pedido strong { font-family: var(--fuente-titulos); font-size: 1.3rem; }
-.detalle-envio, .detalle-cobro { margin-top: 1rem; padding: 0.75rem 0.9rem; border-radius: 10px; background: #fbf7f7; }
+.detalle-envio, .detalle-cobro { margin-top: 1rem; padding: 0.75rem 0.9rem; border-radius: 10px; background: var(--tenue); }
 .detalle-envio .btn { margin-top: 0.6rem; }
 .dialogo .detalle-envio label, .dialogo .detalle-cobro label { margin-top: 0; }
 .fila-cobro { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; }
@@ -1181,7 +1244,7 @@ button, input, select { font: inherit; color: inherit; }
 .monotributo-texto { margin: 0 0 0.6rem; }
 .monotributo-texto strong { font-family: var(--fuente-titulos); font-size: 1.3rem; }
 .monotributo-texto .sub { margin-top: 0.2rem; font-size: 0.85rem; }
-.monotributo-barra { height: 10px; border-radius: 5px; background: #efe7e8; overflow: hidden; }
+.monotributo-barra { height: 10px; border-radius: 5px; background: var(--hueco); overflow: hidden; }
 .monotributo-barra span { display: block; height: 100%; border-radius: 5px; background: var(--botella); transition: width 300ms ease; }
 .es-cerca .monotributo-barra span { background: var(--laton); }
 .es-pasado .monotributo-barra span { background: var(--vino); }
@@ -1228,10 +1291,10 @@ button, input, select { font: inherit; color: inherit; }
   border-color: var(--laton);
   box-shadow: 0 0 0 3px rgba(176, 138, 63, 0.2);
 }
-.grilla-tienda input[readonly] { background: #f6f1f2; color: var(--apagado); }
+.grilla-tienda input[readonly] { background: var(--tenue); color: var(--apagado); }
 .grilla-tienda label.casilla { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0; font-weight: 400; cursor: pointer; }
 .grilla-tienda .casilla input { width: 18px; height: 18px; accent-color: var(--vino); }
-.casilla-grande { padding: 0.65rem 0.8rem; border: 1px solid var(--linea); border-radius: 8px; background: #fbf7f7; font-weight: 600 !important; }
+.casilla-grande { padding: 0.65rem 0.8rem; border: 1px solid var(--linea); border-radius: 8px; background: var(--tenue); font-weight: 600 !important; }
 .campo-link { display: flex; align-items: center; border: 1px solid var(--linea); border-radius: 8px; background: white; overflow: hidden; }
 .campo-link span { padding: 0 0.1rem 0 0.75rem; color: var(--apagado); font-size: 0.85rem; white-space: nowrap; }
 .grilla-tienda .campo-link input { border: none; border-radius: 0; padding-left: 0.1rem; }
@@ -1339,7 +1402,7 @@ button, input, select { font: inherit; color: inherit; }
 .barras li.vacio { display: block; padding: 0.5rem 0; }
 .barra-nombre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .barra-monto { font-variant-numeric: tabular-nums; }
-.barra-fondo { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: #f1e8e9; }
+.barra-fondo { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--hueco); }
 .barra-relleno { display: block; height: 100%; border-radius: 3px; background: var(--vino); }
 #bal-medios .barra-relleno { background: var(--botella); }
 .panel-texto-final { margin: 0.75rem 0 0; font-size: 0.85rem; }
@@ -1418,7 +1481,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .botellas .vino { animation: none; }
+  .botellas .vino, .botellas .caja { animation: none; }
   .dialogo[open] { animation: none; }
   .aviso { transition: none; }
 }

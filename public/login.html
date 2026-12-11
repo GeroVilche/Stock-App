@@ -11,48 +11,14 @@
 </head>
 <body class="pagina-login">
   <section class="login-escena" aria-hidden="true">
-    <svg class="botellas" viewBox="0 0 420 290" role="presentation">
-      <defs>
-        <path id="forma-botella" d="M24 0h12v52c0 12 18 20 18 40v138a10 10 0 0 1-10 10H16A10 10 0 0 1 6 230V92c0-20 18-28 18-40Z"/>
-        <clipPath id="recorte-botella"><use href="#forma-botella"/></clipPath>
-      </defs>
-
-      <!-- Cada botella: el vino (recortado con la forma), el vidrio y la marca del mínimo -->
-      <g transform="translate(10 50)">
-        <g clip-path="url(#recorte-botella)"><rect class="vino" x="0" y="0" width="60" height="240" style="--nivel:.78;--demora:0ms"/></g>
-        <use href="#forma-botella" class="vidrio"/>
-        <line class="minimo" x1="0" x2="60" y1="168" y2="168"/>
-      </g>
-      <g transform="translate(92 20) scale(1.12)">
-        <g clip-path="url(#recorte-botella)"><rect class="vino" x="0" y="0" width="60" height="240" style="--nivel:.46;--demora:120ms"/></g>
-        <use href="#forma-botella" class="vidrio"/>
-        <line class="minimo" x1="0" x2="60" y1="176" y2="176"/>
-      </g>
-      <g transform="translate(184 40) scale(1.04)">
-        <g clip-path="url(#recorte-botella)"><rect class="vino es-bajo" x="0" y="0" width="60" height="240" style="--nivel:.16;--demora:240ms"/></g>
-        <use href="#forma-botella" class="vidrio"/>
-        <line class="minimo es-bajo" x1="0" x2="60" y1="172" y2="172"/>
-      </g>
-      <g transform="translate(272 26) scale(1.08)">
-        <g clip-path="url(#recorte-botella)"><rect class="vino" x="0" y="0" width="60" height="240" style="--nivel:.88;--demora:360ms"/></g>
-        <use href="#forma-botella" class="vidrio"/>
-        <line class="minimo" x1="0" x2="60" y1="170" y2="170"/>
-      </g>
-      <g transform="translate(356 56) scale(.96)">
-        <g clip-path="url(#recorte-botella)"><rect class="vino" x="0" y="0" width="60" height="240" style="--nivel:.6;--demora:480ms"/></g>
-        <use href="#forma-botella" class="vidrio"/>
-        <line class="minimo" x1="0" x2="60" y1="168" y2="168"/>
-      </g>
-      <line class="estante" x1="0" x2="420" y1="289" y2="289"/>
-    </svg>
-    <p class="escena-texto">Sabé qué tenés, qué vendiste y qué hay que reponer, desde cualquier lado.</p>
+    <!-- El dibujo cambia según el rubro (lo arma rubros.js): botellas, latas, frascos, bolsas o cajas -->
+    <svg class="botellas" id="escena" viewBox="0 0 420 290" role="presentation"></svg>
+    <p class="escena-texto" id="escena-texto">Sabé qué tenés, qué vendiste y qué hay que reponer, desde cualquier lado.</p>
   </section>
 
   <main class="login-formulario">
     <div class="login-caja">
-      <span class="marca-sello" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3h8l-.6 6.2a3.4 3.4 0 0 1-6.8 0L8 3Z"/><path d="M12 13v7M8.5 21h7"/></svg>
-      </span>
+      <span class="marca-sello" id="marca-sello" aria-hidden="true"></span>
       <h1>Control de stock</h1>
       <p class="subtitulo">Ingresá con tu usuario para ver y cargar el stock de tu negocio.</p>
       <form id="form-login">
@@ -66,17 +32,18 @@
       <div class="demo-acceso">
         <p id="demo-texto">¿Querés ver cómo funciona? Elegí tu rubro y entrá a un negocio de prueba. Tocá lo que quieras: los cambios se borran al salir.</p>
         <div class="demo-rubros" id="demo-rubros">
-          <button type="button" class="btn btn-claro" data-rubro="kiosco">Kiosco</button>
-          <button type="button" class="btn btn-claro" data-rubro="almacen">Almacén</button>
-          <button type="button" class="btn btn-claro" data-rubro="vinoteca">Vinoteca</button>
-          <button type="button" class="btn btn-claro" data-rubro="distribuidora">Distribuidora</button>
-          <button type="button" class="btn btn-claro" data-rubro="petshop">Pet shop</button>
+          <button type="button" class="btn btn-claro" data-demo="kiosco">Kiosco</button>
+          <button type="button" class="btn btn-claro" data-demo="almacen">Almacén</button>
+          <button type="button" class="btn btn-claro" data-demo="vinoteca">Vinoteca</button>
+          <button type="button" class="btn btn-claro" data-demo="distribuidora">Distribuidora</button>
+          <button type="button" class="btn btn-claro" data-demo="petshop">Pet shop</button>
         </div>
         <button type="button" class="btn-texto" id="btn-otros-rubros" hidden>Ver la demo de otro rubro</button>
       </div>
     </div>
   </main>
 
+  <script src="rubros.js"></script>
   <script>
     const formulario = document.getElementById('form-login');
     formulario.addEventListener('submit', async (evento) => {
@@ -112,15 +79,24 @@
       distribuidora: 'una distribuidora de bebidas', petshop: 'un pet shop',
     };
     const rubroDelLink = new URLSearchParams(location.search).get('rubro');
-    const botonesRubro = document.querySelectorAll('[data-rubro]');
+    const botonesRubro = document.querySelectorAll('[data-demo]');
+    // Cada botón lleva el ícono de su rubro.
+    botonesRubro.forEach((boton) => boton.insertAdjacentHTML('afterbegin', iconoRubro(boton.dataset.demo, 18)));
+
+    // Colores, dibujo, ícono y frase: los del rubro del link, o los neutros si no hay.
+    const rubroEscena = Object.hasOwn(RUBROS, rubroDelLink) ? rubroDelLink : 'general';
+    document.body.dataset.rubro = rubroEscena;
+    dibujarEscena(document.getElementById('escena'), rubroEscena);
+    document.getElementById('marca-sello').innerHTML = iconoRubro(rubroEscena);
+    document.getElementById('escena-texto').textContent = FRASES_RUBRO[rubroEscena];
 
     if (Object.hasOwn(RUBROS, rubroDelLink)) {
       document.getElementById('demo-texto').textContent =
         `¿Querés ver cómo funciona en ${RUBROS[rubroDelLink]}? Entrá a uno de prueba y tocá lo que quieras: los cambios se borran al salir.`;
       for (const boton of botonesRubro) {
-        boton.hidden = boton.dataset.rubro !== rubroDelLink;
+        boton.hidden = boton.dataset.demo !== rubroDelLink;
         if (!boton.hidden) {
-          boton.textContent = 'Probar la demo';
+          boton.lastChild.textContent = 'Probar la demo';
           boton.classList.replace('btn-claro', 'btn-vino');
         }
       }
@@ -135,14 +111,15 @@
 
     for (const boton of botonesRubro) {
       boton.addEventListener('click', async () => {
-        const texto = boton.textContent;
+        const etiqueta = boton.lastChild; // el texto (adelante está el ícono)
+        const texto = etiqueta.textContent;
         botonesRubro.forEach((otro) => { otro.disabled = true; });
-        boton.textContent = 'Preparando…';
+        etiqueta.textContent = 'Preparando…';
         try {
           const respuesta = await fetch('/demo', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rubro: boton.dataset.rubro }),
+            body: JSON.stringify({ rubro: boton.dataset.demo }),
           });
           if (respuesta.ok) {
             window.location.href = '/';
@@ -154,7 +131,7 @@
           document.getElementById('mensaje-login').textContent = 'No hay conexión con el servidor. Probá de nuevo en unos segundos.';
         }
         botonesRubro.forEach((otro) => { otro.disabled = false; });
-        boton.textContent = texto;
+        etiqueta.textContent = texto;
       });
     }
   </script>

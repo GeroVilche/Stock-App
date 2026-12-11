@@ -104,6 +104,11 @@ app.get('/login', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'login.html'));
 });
 
+// El inicio usa también los íconos y dibujos de cada rubro.
+app.get('/rubros.js', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'rubros.js'));
+});
+
 app.get('/style.css', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'style.css'));
 });
