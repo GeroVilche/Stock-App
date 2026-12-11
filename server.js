@@ -18,6 +18,7 @@ const {
   obtenerDatosExportacion, obtenerMonotributo, guardarTopeMonotributo,
   crearNegocioDemo, borrarNegocioDemo, borrarDemosViejas,
 } = require('./db');
+const { DEMOS, MODULOS_POR_RUBRO } = require('./db/demos');
 
 const app = express();
 const PUERTO = process.env.PORT || 3000;
@@ -97,7 +98,9 @@ const limiteDemo = rateLimit({
 // ---------- Rutas públicas (no piden login) ----------
 
 app.get('/login', (req, res) => {
-  if (leerSesion(leerCookie(req, 'sesion'))) return res.redirect('/');
+  // Con sesión abierta se va directo al sistema... salvo que el link pida la demo de un rubro
+  // (/login?rubro=kiosco): ahí se muestra igual, aunque la persona venga de otra demo.
+  if (!req.query.rubro && leerSesion(leerCookie(req, 'sesion'))) return res.redirect('/');
   res.sendFile(path.join(__dirname, 'public', 'login.html'));
 });
 
@@ -114,10 +117,15 @@ app.post('/login', limiteLogin, (req, res) => {
   res.json({ ok: true });
 });
 
-// Demo pública: cada visitante recibe su propia vinoteca de prueba, que se borra al salir.
+// Demo pública: cada visitante elige un rubro y recibe su propio negocio de prueba, que se borra al salir.
 app.post('/demo', limiteDemo, async (req, res) => {
+  const rubro = req.body?.rubro || 'vinoteca';
+  if (!Object.hasOwn(DEMOS, rubro)) return res.status(400).json({ error: 'Ese rubro no tiene demo.' });
   try {
-    const negocioId = await crearNegocioDemo();
+    // Si ya tenía otra demo abierta (por ejemplo, la del pet shop), esa se borra: no queda colgada.
+    const anterior = leerSesion(leerCookie(req, 'sesion'));
+    if (anterior?.demo) await borrarNegocioDemo(anterior.negocioId).catch((error) => console.error(error));
+    const negocioId = await crearNegocioDemo(rubro);
     guardarSesion(req, res, { usuario: 'Visitante', negocioId, demo: true }, DURACION_DEMO_MS);
     res.json({ ok: true });
   } catch (error) {
@@ -245,6 +253,9 @@ app.get('/negocio', ruta('No se pudo obtener el negocio', async (req, res) => {
     ciudad: negocio?.ciudad || '',
     usuario: req.usuario,
     demo: req.demo,
+    rubro: negocio?.rubro || 'general',
+    // Secciones opcionales que ve este negocio (las demás, como Ventas o Caja, las ven todos).
+    modulos: MODULOS_POR_RUBRO[negocio?.rubro] || MODULOS_POR_RUBRO.general,
   });
 }));
 

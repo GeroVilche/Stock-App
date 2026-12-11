@@ -1256,9 +1256,22 @@ function dibujarFormularios() {
 
 // ---------- Navegación entre secciones ----------
 
+// Secciones que no todos los rubros usan (un kiosco no tiene tienda ni pedidos).
+// El servidor dice cuáles ve este negocio; hasta que responde, se muestran todas.
+const SECCIONES_OPCIONALES = ['pedidos', 'tienda'];
+const seccionDisponible = (vista) => !SECCIONES_OPCIONALES.includes(vista) || (estado.modulos || SECCIONES_OPCIONALES).includes(vista);
+
+function aplicarModulos() {
+  for (const seccion of SECCIONES_OPCIONALES) {
+    $(`.menu a[data-vista="${seccion}"]`).hidden = !seccionDisponible(seccion);
+  }
+  // Sin tienda, en el producto no hace falta la parte de "Tienda online".
+  $('#dialogo-producto .mas-opciones').hidden = !seccionDisponible('tienda');
+}
+
 function mostrarVista() {
   const pedida = location.hash.slice(1);
-  const vista = VISTAS[pedida] ? pedida : 'resumen';
+  const vista = VISTAS[pedida] && seccionDisponible(pedida) ? pedida : 'resumen';
   for (const id of Object.keys(VISTAS)) $(`#vista-${id}`).hidden = id !== vista;
   document.querySelectorAll('.menu a').forEach((enlace) => {
     if (enlace.dataset.vista === vista) enlace.setAttribute('aria-current', 'page');
@@ -2589,6 +2602,9 @@ async function iniciar() {
     const negocio = await api('/negocio');
     estado.negocio = negocio.nombre;
     estado.esDemo = Boolean(negocio.demo);
+    estado.modulos = negocio.modulos;
+    aplicarModulos();
+    mostrarVista();
     $('#nombre-negocio').textContent = negocio.nombre;
     document.title = `Stock de ${negocio.nombre}`;
     $('#nombre-usuario').textContent = negocio.usuario;

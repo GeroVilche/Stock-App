@@ -231,6 +231,10 @@ ALTER TABLE negocios ADD COLUMN tope_monotributo NUMERIC(14,2) CHECK (tope_monot
 ALTER TABLE productos ADD COLUMN codigo_barras VARCHAR(14) CHECK (codigo_barras ~ '^[0-9]{4,14}$');
 CREATE UNIQUE INDEX productos_codigo_unico ON productos (negocio_id, codigo_barras);
 
+-- Rubro: decide qué secciones ve cada negocio ('general' = todas)
+ALTER TABLE negocios ADD COLUMN rubro VARCHAR(20) NOT NULL DEFAULT 'general'
+  CHECK (rubro IN ('general', 'vinoteca', 'kiosco', 'almacen', 'distribuidora', 'petshop'));
+
 -- Datos de ejemplo
 INSERT INTO negocios (nombre, ciudad) VALUES ('Vinoteca de prueba', 'Tandil');
 

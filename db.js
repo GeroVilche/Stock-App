@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { Pool } = require('pg');
+const { DEMOS } = require('./db/demos');
 
 const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL })
@@ -29,7 +30,7 @@ const RESERVADO = (producto) => `COALESCE((SELECT SUM(pi.cantidad) FROM pedido_i
 // Todas las consultas reciben negocioId: cada negocio (y cada visitante de la demo) ve solo lo suyo.
 
 async function obtenerNegocio(negocioId) {
-  const resultado = await pool.query('SELECT nombre, ciudad FROM negocios WHERE id = $1', [negocioId]);
+  const resultado = await pool.query('SELECT nombre, ciudad, rubro FROM negocios WHERE id = $1', [negocioId]);
   return resultado.rows[0];
 }
 
@@ -1336,18 +1337,7 @@ async function guardarTopeMonotributo(negocioId, tope) {
 }
 
 // ---------- Demo pública ----------
-
-// Productos de la vinoteca de ejemplo: [nombre, categoría, costo, precio, mínimo, stock inicial]
-const PRODUCTOS_DEMO = [
-  ['Malbec Reserva 750ml', 'Tintos', 4500, 7900, 6, 30],
-  ['Cabernet Sauvignon 750ml', 'Tintos', 4200, 7400, 6, 11],
-  ['Bonarda Joven 750ml', 'Tintos', 2600, 4800, 8, 26],
-  ['Pinot Noir Patagonia 750ml', 'Tintos', 7800, 13900, 4, 10],
-  ['Torrontés Salta 750ml', 'Blancos', 3100, 5600, 6, 10],
-  ['Chardonnay Barrica 750ml', 'Blancos', 5400, 9600, 4, 12],
-  ['Rosado de Malbec 750ml', 'Rosados', 3300, 6200, 4, 11],
-  ['Espumante Brut Nature', 'Espumantes', 5200, 9200, 5, 9],
-];
+// Los datos de cada rubro (productos, proveedores, pedidos...) están en db/demos.js.
 
 // Generador de números "al azar" que siempre da la misma secuencia: así la demo se ve igual cada vez.
 function azarConSemilla(semilla) {
@@ -1359,25 +1349,29 @@ function azarConSemilla(semilla) {
   };
 }
 
-// Crea una vinoteca nueva solo para este visitante, con dos semanas de ventas inventadas.
-async function crearNegocioDemo() {
+// Crea un negocio nuevo del rubro elegido, solo para este visitante, con dos semanas de movimiento.
+async function crearNegocioDemo(rubro = 'vinoteca') {
+  const demo = DEMOS[rubro];
+  if (!demo) throw new Error(`No hay demo para el rubro "${rubro}"`);
   const cliente = await pool.connect();
   try {
     await cliente.query('BEGIN');
     const negocio = await cliente.query(
-      `INSERT INTO negocios (nombre, ciudad, es_demo) VALUES ('Vinoteca de prueba', 'Tandil', true) RETURNING id`
+      `INSERT INTO negocios (nombre, ciudad, es_demo, rubro) VALUES ($1, 'Tandil', true, $2) RETURNING id`,
+      [demo.nombre, rubro]
     );
     const negocioId = negocio.rows[0].id;
     const azar = azarConSemilla(2026);
     const elegir = (lista) => lista[Math.floor(azar() * lista.length)];
+    const entre = (minimo, maximo) => minimo + Math.floor(azar() * (maximo - minimo + 1));
 
     // Productos y stock inicial (cargado hace 15 días).
     const productos = [];
-    for (const [nombre, categoria, costo, precio, minimo, inicial] of PRODUCTOS_DEMO) {
+    for (const [nombre, categoria, costo, precio, minimo, inicial, codigo = null, descripcion = null] of demo.productos) {
       const producto = await cliente.query(
-        `INSERT INTO productos (negocio_id, nombre, categoria, precio_costo, precio_venta, stock_minimo)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [negocioId, nombre, categoria, costo, precio, minimo]
+        `INSERT INTO productos (negocio_id, nombre, categoria, precio_costo, precio_venta, stock_minimo, codigo_barras, descripcion)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        [negocioId, nombre, categoria, costo, precio, minimo, codigo, descripcion]
       );
       productos.push({ id: producto.rows[0].id, precio, stock: inicial });
       await cliente.query(
@@ -1387,38 +1381,42 @@ async function crearNegocioDemo() {
       );
     }
 
-    // Ventas de los últimos 14 días (el día 0 es hoy), con 1 a 3 productos cada una.
+    // Ventas de los últimos 14 días (el día 0 es hoy). Cada rubro tiene su ritmo: un kiosco vende
+    // muchas veces por día de a poco; una distribuidora, pocas veces y por cantidad.
+    const { porDia, productos: maxProductos, unidades } = demo.ventas;
     const MEDIOS_DEMO = ['efectivo', 'efectivo', 'transferencia', 'transferencia', 'debito', 'credito', 'mercadopago'];
     for (let dias = 13; dias >= 0; dias -= 1) {
-      const ventasDelDia = 1 + Math.floor(azar() * 3);
+      const ventasDelDia = dias === 0 ? Math.ceil(porDia[0] / 2) : entre(porDia[0], porDia[1]);
       for (let v = 0; v < ventasDelDia; v += 1) {
         const items = [];
-        const cantidadItems = 1 + Math.floor(azar() * 3);
-        for (let i = 0; i < cantidadItems; i += 1) {
+        for (let i = 0; i < entre(1, maxProductos); i += 1) {
           const producto = elegir(productos);
-          const cantidad = 1 + Math.floor(azar() * 2);
-          if (producto.stock - cantidad < 1 || items.some((it) => it.producto === producto)) continue;
+          const cantidad = entre(1, unidades);
+          if (producto.stock - cantidad < 2 || items.some((it) => it.producto === producto)) continue;
           producto.stock -= cantidad;
           items.push({ producto, cantidad });
         }
         if (!items.length) continue;
 
         const total = items.reduce((suma, it) => suma + it.cantidad * it.producto.precio, 0);
-        const horas = dias === 0 ? 1 + v : 2 + Math.floor(azar() * 8);
+        // Hoy: una venta cada media hora, hacia atrás desde ahora. Otros días: repartidas entre las 9 y las 20.
+        const fecha = dias === 0
+          ? `NOW() - make_interval(mins => ${15 + v * 30})`
+          : `date_trunc('day', NOW()) - make_interval(days => ${dias}) + make_interval(mins => ${entre(9 * 60, 20 * 60)})`;
         const venta = await cliente.query(
-          `INSERT INTO ventas (negocio_id, total, fecha)
-           VALUES ($1, $2, NOW() - make_interval(days => $3, hours => $4)) RETURNING id`,
-          [negocioId, total, dias, horas]
+          `INSERT INTO ventas (negocio_id, total, fecha) VALUES ($1, $2, ${fecha}) RETURNING id`,
+          [negocioId, total]
         );
-        const ventaId = venta.rows[0].id;
+        const { id: ventaId } = venta.rows[0];
 
-        for (const { producto, cantidad } of items) {
-          await cliente.query(
-            `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, venta_id, precio_unitario)
-             VALUES ($1, 'venta', $2, (SELECT fecha FROM ventas WHERE id = $4), $3, $4, $5)`,
-            [producto.id, cantidad, `Venta #${ventaId}`, ventaId, producto.precio]
-          );
-        }
+        // Todos los productos de la venta en una sola consulta: unnest convierte las listas en filas.
+        await cliente.query(
+          `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, venta_id, precio_unitario)
+           SELECT p.id, 'venta', p.cantidad, v.fecha, 'Venta #' || v.id, v.id, p.precio
+           FROM unnest($2::int[], $3::int[], $4::numeric[]) AS p(id, cantidad, precio), ventas v
+           WHERE v.id = $1`,
+          [ventaId, items.map((it) => it.producto.id), items.map((it) => it.cantidad), items.map((it) => it.producto.precio)]
+        );
 
         // De vez en cuando, una venta pagada mitad en efectivo y mitad por transferencia.
         const pagos = azar() < 0.15 && total > 10000
@@ -1430,27 +1428,20 @@ async function crearNegocioDemo() {
       }
     }
 
+    const [productoAjuste, notaAjuste] = demo.ajuste;
     await cliente.query(
       `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota)
-       VALUES ($1, 'ajuste', -1, NOW() - interval '2 days 6 hours', 'Botella rota')`,
-      [productos[4].id]
+       VALUES ($1, 'ajuste', -1, NOW() - interval '2 days 6 hours', $2)`,
+      [productos[productoAjuste].id, notaAjuste]
     );
 
-    // Caja: categorías, gastos del mes y el cierre de ayer.
+    // Caja: categorías y gastos del mes.
     const categorias = await cliente.query(
       `INSERT INTO categorias_gasto (negocio_id, nombre) SELECT $1, unnest($2::text[]) RETURNING id, nombre`,
       [negocioId, CATEGORIAS_INICIALES]
     );
     const categoria = (nombre) => categorias.rows.find((c) => c.nombre === nombre).id;
-    const GASTOS_DEMO = [
-      // [categoría, descripción, medio, monto, cuándo]
-      ['Alquiler', 'Alquiler del local', 'transferencia', 350000, "date_trunc('month', NOW()) + interval '10 hours'"],
-      ['Contador', 'Honorarios del mes', 'transferencia', 45000, "date_trunc('month', NOW()) + interval '2 days 11 hours'"],
-      ['Servicios (luz, agua, internet)', 'Luz', 'debito', 38000, "NOW() - interval '6 days 3 hours'"],
-      ['Insumos (bolsas, limpieza)', 'Bolsas y papel de regalo', 'efectivo', 12000, "NOW() - interval '3 days 2 hours'"],
-      ['Insumos (bolsas, limpieza)', 'Artículos de limpieza', 'efectivo', 6500, "NOW() - interval '1 day 4 hours'"],
-    ];
-    for (const [nombreCategoria, descripcion, medio, monto, cuando] of GASTOS_DEMO) {
+    for (const [nombreCategoria, descripcion, medio, monto, cuando] of demo.gastos) {
       // LEAST evita que un gasto quede en el futuro (por ejemplo, si hoy es día 1 del mes).
       await cliente.query(
         `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, fecha)
@@ -1458,80 +1449,64 @@ async function crearNegocioDemo() {
         [negocioId, categoria(nombreCategoria), descripcion, medio, monto]
       );
     }
-    // Proveedores: uno que se paga al recibir (y ya entregó), otro a 15 días (con una compra sin pagar) y otro mensual.
-    const proveedores = await cliente.query(
-      `INSERT INTO proveedores (negocio_id, nombre, telefono, frecuencia, proximo_pedido, monto_estimado, dias_para_pagar)
-       VALUES ($1, 'Distribuidora Andes', '249 412-3456', 'semanal',
-               CURRENT_DATE + ((9 - EXTRACT(DOW FROM CURRENT_DATE)::int) % 7), 55000, 0),
-              ($1, 'Bodega Patagonia', '299 455-7788', 'quincenal', CURRENT_DATE + 2, 90000, 15),
-              ($1, 'Espumantes del Sur', '261 430-1122', 'mensual', CURRENT_DATE + 12, 60000, 30)
-       RETURNING id`,
-      [negocioId]
-    );
-    const [andes, patagonia] = proveedores.rows.map((p) => p.id);
-    const comprasDemo = [];
-    const COMPRAS_DEMO = [
-      // [proveedor, hace cuánto, días para pagar, pagada, [[producto, cantidad, costo]]]
-      [andes, "4 days 5 hours", 0, true, [[0, 12, 4500]]],
-      [patagonia, "12 days 3 hours", 15, false, [[3, 4, 7800], [5, 6, 5400]]],
-    ];
-    for (const [proveedorId, hace, diasParaPagar, pagada, items] of COMPRAS_DEMO) {
+
+    // Proveedores, compras (pagadas o pendientes) y reclamos.
+    const proveedores = [];
+    for (const [nombre, telefono, frecuencia, enDias, monto, diasParaPagar] of demo.proveedores) {
+      const proveedor = await cliente.query(
+        `INSERT INTO proveedores (negocio_id, nombre, telefono, frecuencia, proximo_pedido, monto_estimado, dias_para_pagar)
+         VALUES ($1, $2, $3, $4, CURRENT_DATE + $5::int, $6, $7) RETURNING id`,
+        [negocioId, nombre, telefono, frecuencia, enDias, monto, diasParaPagar]
+      );
+      proveedores.push({ id: proveedor.rows[0].id, nombre });
+    }
+    const compras = [];
+    for (const [indiceProveedor, hace, diasParaPagar, pagada, items] of demo.compras) {
+      const proveedor = proveedores[indiceProveedor];
       const total = items.reduce((suma, [, cantidad, costo]) => suma + cantidad * costo, 0);
       const compra = await cliente.query(
         `INSERT INTO compras (negocio_id, proveedor_id, fecha, total, vence)
          VALUES ($1, $2, NOW() - $3::interval, $4, (NOW() - $3::interval)::date + $5::int)
          RETURNING id, fecha`,
-        [negocioId, proveedorId, hace, total, diasParaPagar]
+        [negocioId, proveedor.id, hace, total, diasParaPagar]
       );
       const { id: compraId, fecha } = compra.rows[0];
-      comprasDemo.push(compraId);
-      const nombreProveedor = proveedorId === andes ? 'Distribuidora Andes' : 'Bodega Patagonia';
+      compras.push({ id: compraId, proveedor, items });
       for (const [indice, cantidad, costo] of items) {
         await cliente.query(
           `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, compra_id, precio_unitario)
            VALUES ($1, 'entrada', $2, $3, $4, $5, $6)`,
-          [productos[indice].id, cantidad, fecha, `Compra #${compraId} · ${nombreProveedor}`, compraId, costo]
+          [productos[indice].id, cantidad, fecha, `Compra #${compraId} · ${proveedor.nombre}`, compraId, costo]
         );
+        productos[indice].stock += cantidad;
       }
       if (pagada) {
         await cliente.query(
           `INSERT INTO gastos (negocio_id, categoria_id, descripcion, medio, monto, fecha, compra_id)
            VALUES ($1, $2, $3, 'transferencia', $4, $5, $6)`,
-          [negocioId, categoria('Mercadería'), `Pago compra #${compraId} · ${nombreProveedor}`, total, fecha, compraId]
+          [negocioId, categoria('Mercadería'), `Pago compra #${compraId} · ${proveedor.nombre}`, total, fecha, compraId]
         );
       }
     }
-
-    // Reclamos: un Malbec roto que la distribuidora va a reponer y un Chardonnay roto que la bodega descuenta.
-    const RECLAMOS_DEMO = [
-      // [compra, proveedor, producto, costo, resolución, hace cuánto]
-      [comprasDemo[0], andes, 0, 4500, 'reposicion', '4 days 2 hours'],
-      [comprasDemo[1], patagonia, 5, 5400, 'descuento', '11 days 5 hours'],
-    ];
-    for (const [compraId, proveedorId, indice, costo, resolucion, hace] of RECLAMOS_DEMO) {
+    for (const [indiceCompra, indice, motivo, resolucion, hace, nota] of demo.reclamos) {
+      const compra = compras[indiceCompra];
+      const costo = compra.items.find(([i]) => i === indice)?.[2] ?? 0;
       const reclamo = await cliente.query(
         `INSERT INTO reclamos (negocio_id, proveedor_id, compra_id, producto_id, cantidad, costo, motivo, resolucion, fecha)
-         VALUES ($1, $2, $3, $4, 1, $5, 'roto', $6, NOW() - $7::interval) RETURNING id, fecha`,
-        [negocioId, proveedorId, compraId, productos[indice].id, costo, resolucion, hace]
+         VALUES ($1, $2, $3, $4, 1, $5, $6, $7, NOW() - $8::interval) RETURNING id, fecha`,
+        [negocioId, compra.proveedor.id, compra.id, productos[indice].id, costo, motivo, resolucion, hace]
       );
-      const nombreProveedor = proveedorId === andes ? 'Distribuidora Andes' : 'Bodega Patagonia';
       await cliente.query(
         `INSERT INTO movimientos (producto_id, tipo, cantidad, fecha, nota, reclamo_id)
          VALUES ($1, 'ajuste', -1, $2, $3, $4)`,
-        [productos[indice].id, reclamo.rows[0].fecha, `Reclamo #${reclamo.rows[0].id} a ${nombreProveedor}: llegó roto`, reclamo.rows[0].id]
+        [productos[indice].id, reclamo.rows[0].fecha, `Reclamo #${reclamo.rows[0].id} a ${compra.proveedor.nombre}: ${nota}`,
+          reclamo.rows[0].id]
       );
     }
-    // Clientes y pedidos: algunos en curso (en distintos estados), dos entregados y uno cancelado.
-    const CLIENTES_DEMO = [
-      ['Juan Pérez', '249 455-1020', 'Av. Santamarina 820', 'Tandil'],
-      ['Ana Gómez', '2281 43-5566', 'Belgrano 455', 'Azul'],
-      ['Lucía Ruiz', '249 461-7788', null, 'Tandil'],
-      ['Marcos Díaz', '249 430-2211', null, 'Tandil'],
-      ['Sofía Lima', '223 512-3344', 'Güemes 2900', 'Mar del Plata'],
-      ['Carla Benítez', '249 448-9900', 'Pinto 1150', 'Tandil'],
-    ];
+
+    // Clientes y pedidos (solo los rubros que trabajan con pedidos).
     const clientesDemo = [];
-    for (const [nombre, telefono, direccion, localidad] of CLIENTES_DEMO) {
+    for (const [nombre, telefono, direccion, localidad] of demo.clientes) {
       const nuevo = await cliente.query(
         `INSERT INTO clientes (negocio_id, nombre, telefono, direccion, localidad, creado)
          VALUES ($1, $2, $3, $4, $5, NOW() - interval '20 days') RETURNING id`,
@@ -1539,19 +1514,7 @@ async function crearNegocioDemo() {
       );
       clientesDemo.push({ id: nuevo.rows[0].id, nombre, direccion, localidad });
     }
-    const PEDIDOS_DEMO = [
-      // cliente, estado, entrega, creado hace, entrega en (días), horario, [[producto, cantidad]], envío,
-      // [medio, cobrado hace] o null, [correo, seguimiento, demora] o null, cerrado hace
-      [4, 'en_camino', 'correo', '3 days', null, null, [[3, 2]], 6500, ['mercadopago', '3 days'], ['Andreani', 'AR-48213-0', '3 a 5 días hábiles'], null],
-      [3, 'listo', 'retiro', '1 day 3 hours', 1, 'después de las 18', [[1, 3]], 0, null, null, null],
-      [2, 'preparando', 'retiro', '5 hours', 0, '18 h', [[7, 1]], 0, ['mercadopago', '5 hours'], null, null],
-      [0, 'nuevo', 'envio', '2 hours', 0, 'a la tarde', [[0, 2], [6, 1]], 0, null, null, null],
-      [1, 'nuevo', 'correo', '1 hour', null, null, [[2, 6]], 7800, ['transferencia', '1 hour'], ['Correo Argentino', null, '4 a 6 días hábiles'], null],
-      [5, 'entregado', 'envio', '6 days', -5, null, [[0, 2]], 0, ['efectivo', '5 days 2 hours'], null, '5 days 2 hours'],
-      [0, 'entregado', 'retiro', '9 days', -8, null, [[5, 1], [0, 1]], 0, ['transferencia', '9 days'], null, '8 days 4 hours'],
-      [2, 'cancelado', 'retiro', '4 days', -3, null, [[6, 2]], 0, null, null, '3 days'],
-    ];
-    for (const [c, estadoPedido, entrega, creado, enDias, horario, items, envio, cobro, correo, cerrado] of PEDIDOS_DEMO) {
+    for (const [c, estadoPedido, entrega, creado, enDias, horario, items, envio, cobro, correo, cerrado] of demo.pedidos) {
       const datosCliente = clientesDemo[c];
       const total = items.reduce((suma, [indice, cantidad]) => suma + cantidad * productos[indice].precio, envio);
       const pedido = await cliente.query(
@@ -1592,43 +1555,31 @@ async function crearNegocioDemo() {
       }
     }
 
-    // La tienda online de la demo, ya prendida, y un pedido que llegó por ahí.
-    await cliente.query(
-      `INSERT INTO tiendas (negocio_id, slug, activa, nombre, titulo, bajada, whatsapp, instagram, direccion, horarios,
-                            retiro, envio, correo, costo_envio, zona_envio, texto_pago)
-       VALUES ($1, $2, true, 'Vinoteca de prueba', 'Vinos elegidos uno por uno, en Tandil.',
-               'Pedí online y retiralo en el local, o te lo llevamos a tu casa. Envíos sin cargo dentro de la ciudad.',
-               '249 400-1122', 'vinotecadeprueba', 'Pinto 450, Tandil', 'Lunes a sábados de 10 a 20',
-               true, true, true, 0, 'Tandil', 'Cuando confirmes el pedido te escribimos por WhatsApp con los datos para transferir.')`,
-      [negocioId, `demo-${negocioId}`]
-    );
-    const DESCRIPCIONES_DEMO = [
-      'Mendoza. Frutos rojos maduros, 12 meses en roble.',
-      'Valle de Uco. Pimiento rojo, taninos firmes.',
-      'Joven y frutado, para el día a día.',
-      'Patagonia. Liviano, elegante, frutos rojos frescos.',
-      'Cafayate. Floral y fresco, ideal para empanadas.',
-      'Con paso por barrica: manteca y vainilla suaves.',
-      'Rosado seco y frutado, para el verano.',
-      'Método tradicional, burbuja fina y seca.',
-    ];
-    for (const [i, descripcion] of DESCRIPCIONES_DEMO.entries()) {
-      await cliente.query('UPDATE productos SET descripcion = $1 WHERE id = $2', [descripcion, productos[i].id]);
+    // Tienda online (solo los rubros que la usan), ya prendida, y un pedido que llegó por ahí.
+    if (demo.tienda) {
+      const t = demo.tienda;
+      await cliente.query(
+        `INSERT INTO tiendas (negocio_id, slug, activa, nombre, titulo, bajada, whatsapp, instagram, direccion, horarios,
+                              retiro, envio, correo, costo_envio, zona_envio, texto_pago)
+         VALUES ($1, $2, true, $3, $4, $5, $6, $7, $8, $9, true, true, true, 0, 'Tandil',
+                 'Cuando confirmes el pedido te escribimos por WhatsApp con los datos para transferir.')`,
+        [negocioId, `demo-${negocioId}`, demo.nombre, t.titulo, t.bajada, t.whatsapp, t.instagram, t.direccion, t.horarios]
+      );
+      await cliente.query(
+        `UPDATE pedidos SET origen = 'tienda' WHERE id = (
+           SELECT id FROM pedidos WHERE negocio_id = $1 AND estado = 'nuevo' AND entrega = 'envio' ORDER BY id LIMIT 1)`,
+        [negocioId]
+      );
     }
-    await cliente.query(
-      `UPDATE pedidos SET origen = 'tienda' WHERE id = (
-         SELECT pe.id FROM pedidos pe JOIN clientes c ON c.id = pe.cliente_id
-         WHERE pe.negocio_id = $1 AND pe.estado = 'nuevo' AND pe.entrega = 'envio' ORDER BY pe.id LIMIT 1)`,
-      [negocioId]
-    );
 
-    // Los tintos de la demo mantienen su margen: si cambia el costo, el precio se actualiza solo.
+    // Algunas categorías mantienen su margen: si cambia el costo, el precio se actualiza solo.
     await cliente.query(
       `UPDATE productos SET margen = ROUND((precio_venta / precio_costo - 1) * 100)
-       WHERE negocio_id = $1 AND categoria = 'Tintos'`,
-      [negocioId]
+       WHERE negocio_id = $1 AND categoria = ANY($2::text[])`,
+      [negocioId, demo.margenFijo]
     );
 
+    // El cierre de caja de ayer, con lo justo (sin diferencia).
     await cliente.query(
       `INSERT INTO cierres_caja (negocio_id, fecha, efectivo_inicial, efectivo_esperado, efectivo_contado, diferencia, nota)
        SELECT $1, CURRENT_DATE - 1, 20000, esperado, esperado, 0, 'Cierre de ejemplo'
@@ -1650,7 +1601,7 @@ async function crearNegocioDemo() {
   }
 }
 
-// Borra una vinoteca de demo con todo lo que tiene. Solo borra negocios marcados como demo.
+// Borra un negocio de demo con todo lo que tiene. Solo borra negocios marcados como demo.
 async function borrarNegocioDemo(negocioId) {
   const cliente = await pool.connect();
   try {

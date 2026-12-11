@@ -64,8 +64,15 @@
       </form>
       <p id="mensaje-login" class="error" role="alert"></p>
       <div class="demo-acceso">
-        <p>¿Querés ver cómo funciona? Entrá a una vinoteca de prueba y tocá lo que quieras: los cambios se borran al salir.</p>
-        <button type="button" class="btn btn-claro" id="btn-demo">Probar la demo</button>
+        <p id="demo-texto">¿Querés ver cómo funciona? Elegí tu rubro y entrá a un negocio de prueba. Tocá lo que quieras: los cambios se borran al salir.</p>
+        <div class="demo-rubros" id="demo-rubros">
+          <button type="button" class="btn btn-claro" data-rubro="kiosco">Kiosco</button>
+          <button type="button" class="btn btn-claro" data-rubro="almacen">Almacén</button>
+          <button type="button" class="btn btn-claro" data-rubro="vinoteca">Vinoteca</button>
+          <button type="button" class="btn btn-claro" data-rubro="distribuidora">Distribuidora</button>
+          <button type="button" class="btn btn-claro" data-rubro="petshop">Pet shop</button>
+        </div>
+        <button type="button" class="btn-texto" id="btn-otros-rubros" hidden>Ver la demo de otro rubro</button>
       </div>
     </div>
   </main>
@@ -97,24 +104,59 @@
       boton.disabled = false;
     });
 
-    const botonDemo = document.getElementById('btn-demo');
-    botonDemo.addEventListener('click', async () => {
-      botonDemo.disabled = true;
-      botonDemo.textContent = 'Preparando la demo…';
-      try {
-        const respuesta = await fetch('/demo', { method: 'POST' });
-        if (respuesta.ok) {
-          window.location.href = '/';
-          return;
+    // ---------- Demo por rubro ----------
+    // Con un link como /login.html?rubro=kiosco se muestra directo la demo de ese rubro
+    // (sirve para mandársela por WhatsApp a un comerciante).
+    const RUBROS = {
+      kiosco: 'un kiosco', almacen: 'un almacén', vinoteca: 'una vinoteca',
+      distribuidora: 'una distribuidora de bebidas', petshop: 'un pet shop',
+    };
+    const rubroDelLink = new URLSearchParams(location.search).get('rubro');
+    const botonesRubro = document.querySelectorAll('[data-rubro]');
+
+    if (Object.hasOwn(RUBROS, rubroDelLink)) {
+      document.getElementById('demo-texto').textContent =
+        `¿Querés ver cómo funciona en ${RUBROS[rubroDelLink]}? Entrá a uno de prueba y tocá lo que quieras: los cambios se borran al salir.`;
+      for (const boton of botonesRubro) {
+        boton.hidden = boton.dataset.rubro !== rubroDelLink;
+        if (!boton.hidden) {
+          boton.textContent = 'Probar la demo';
+          boton.classList.replace('btn-claro', 'btn-vino');
         }
-        const datos = await respuesta.json().catch(() => ({}));
-        document.getElementById('mensaje-login').textContent = datos.error || 'No se pudo abrir la demo. Probá de nuevo.';
-      } catch {
-        document.getElementById('mensaje-login').textContent = 'No hay conexión con el servidor. Probá de nuevo en unos segundos.';
       }
-      botonDemo.disabled = false;
-      botonDemo.textContent = 'Probar la demo';
+      document.getElementById('demo-rubros').classList.add('es-uno');
+      document.getElementById('btn-otros-rubros').hidden = false;
+    }
+
+    document.getElementById('btn-otros-rubros').addEventListener('click', () => {
+      history.replaceState(null, '', location.pathname); // saca el ?rubro= del link
+      location.reload();
     });
+
+    for (const boton of botonesRubro) {
+      boton.addEventListener('click', async () => {
+        const texto = boton.textContent;
+        botonesRubro.forEach((otro) => { otro.disabled = true; });
+        boton.textContent = 'Preparando…';
+        try {
+          const respuesta = await fetch('/demo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rubro: boton.dataset.rubro }),
+          });
+          if (respuesta.ok) {
+            window.location.href = '/';
+            return;
+          }
+          const datos = await respuesta.json().catch(() => ({}));
+          document.getElementById('mensaje-login').textContent = datos.error || 'No se pudo abrir la demo. Probá de nuevo.';
+        } catch {
+          document.getElementById('mensaje-login').textContent = 'No hay conexión con el servidor. Probá de nuevo en unos segundos.';
+        }
+        botonesRubro.forEach((otro) => { otro.disabled = false; });
+        boton.textContent = texto;
+      });
+    }
   </script>
 </body>
 </html>
