@@ -27,6 +27,8 @@ Corre en el plan gratuito de Render, así que la primera carga puede tardar unos
 - **Recibir mercadería de un proveedor:** se cargan los productos que llegaron y lo que costó cada uno. Suma al stock, actualiza el precio de costo y queda para pagar (o se paga en el momento). Al pagarla, se registra sola como gasto de Mercadería en la caja.
 - **Pedidos de clientes y envíos:** tablero con los pedidos en curso por estado (nuevo, preparando, listo, en camino), un bloque "Para hoy" con lo urgente y el historial de entregados y cancelados. Tres formas de entrega: retiro en el local, envío en la ciudad (con costo opcional) y correo (con código de seguimiento y cobro por adelantado). Los productos quedan reservados hasta la entrega, el cobro entra en la caja como una venta el día que se cobra, y cada pedido tiene un botón de WhatsApp con el mensaje armado según la etapa. Incluye hoja de reparto para imprimir.
 - **Tienda online conectada al stock:** cada negocio tiene su tienda en `/tienda/<nombre>`, con su marca (colores, estilo de letra, logo, portada y textos) configurable desde la sección "Mi tienda", sin tocar código. Muestra el stock disponible en tiempo real; las compras entran solas al tablero de Pedidos (marcadas como "Tienda") y reservan el stock. El cliente termina el pedido con un botón de WhatsApp para coordinar el pago. Si un producto no tiene foto, la tienda dibuja una ilustración.
+- **Exportar el mes a Excel para el contador:** un archivo con resumen por medio de pago, ventas (fecha, hora, productos y medio de pago), productos vendidos, gastos y compras. El sistema registra; qué y cómo se factura lo decide el comercio con su contador.
+- **Aviso del tope del monotributo:** se carga el tope anual de la categoría y el balance muestra cuánto se vendió en los últimos 12 meses, con aviso al acercarse (80%) y al pasarse.
 - **Reclamos a proveedores:** si algo llega roto, vencido, de menos o equivocado, se registra sobre la compra (por ejemplo, 1 botella de una caja de 6). Sale del stock y el proveedor lo descuenta (queda saldo a favor que se usa solo en el próximo pago) o lo repone (vuelve al stock cuando lo trae).
 - **Productos con margen:** costo + margen % calcula el precio de venta (o al revés, si se escribe el precio a mano). Si el producto mantiene su margen, cuando llega mercadería con otro costo el precio de venta se actualiza solo, y al recibirla se ve cuánto subió el costo.
 - **Alta y edición de productos** con categoría, costo, margen, precio de venta y stock mínimo.
@@ -92,10 +94,12 @@ npm start
 
 ## Próximos pasos
 
+- Venta con lector de código de barras y con la cámara del celular (para kioscos).
+- Demo adaptada a cada rubro.
+- Importar productos desde Excel.
+- Cobro con Mercado Pago en la tienda y conexión con el posnet Point.
 - Variantes de producto (talle y color) para comercios de ropa.
-- Pedidos de clientes y envíos.
 - División de ganancias entre socios.
-- Tienda online conectada al mismo stock.
 
 ## Autor
 

@@ -37,7 +37,7 @@ async function obtenerStock(negocioId) {
   const resultado = await pool.query(
     `SELECT p.id, p.nombre, p.categoria, p.precio_venta::float AS precio,
             p.precio_costo::float AS costo, p.margen::float AS margen, p.stock_minimo,
-            p.imagen_url, p.descripcion, p.en_tienda,
+            p.imagen_url, p.descripcion, p.en_tienda, p.codigo_barras,
             ${CALCULO_STOCK}::int AS stock, ${RESERVADO('p.id')}::int AS reservado
      FROM productos p
      LEFT JOIN movimientos m ON m.producto_id = p.id
@@ -260,25 +260,36 @@ async function registrarEntrada(productoId, cantidad) {
 }
 
 async function crearProducto(negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto = null, margen = null,
-  { imagenUrl = null, descripcion = null, enTienda = true } = {}) {
+  { imagenUrl = null, descripcion = null, enTienda = true, codigoBarras = null } = {}) {
   const resultado = await pool.query(
     `INSERT INTO productos (negocio_id, nombre, categoria, precio_venta, stock_minimo, precio_costo, margen,
-                            imagen_url, descripcion, en_tienda)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda]
+                            imagen_url, descripcion, en_tienda, codigo_barras)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+    [negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda, codigoBarras]
   );
   return resultado.rows[0].id;
 }
 
 async function actualizarProducto(negocioId, productoId,
-  { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl = null, descripcion = null, enTienda = true }) {
+  { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl = null, descripcion = null, enTienda = true,
+    codigoBarras = null }) {
   const resultado = await pool.query(
     `UPDATE productos SET nombre = $3, categoria = $4, precio_venta = $5, stock_minimo = $6,
-            precio_costo = $7, margen = $8, imagen_url = $9, descripcion = $10, en_tienda = $11
+            precio_costo = $7, margen = $8, imagen_url = $9, descripcion = $10, en_tienda = $11, codigo_barras = $12
      WHERE id = $1 AND negocio_id = $2`,
-    [productoId, negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda]
+    [productoId, negocioId, nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda,
+      codigoBarras]
   );
   return resultado.rowCount === 1;
+}
+
+// ¿Otro producto del negocio ya usa este código? (excluirId: el que se está editando)
+async function productoConCodigo(negocioId, codigo, excluirId = 0) {
+  const resultado = await pool.query(
+    'SELECT nombre FROM productos WHERE negocio_id = $1 AND codigo_barras = $2 AND id <> $3',
+    [negocioId, codigo, excluirId]
+  );
+  return resultado.rows[0]?.nombre || null;
 }
 
 // ---------- Caja ----------
@@ -1684,7 +1695,7 @@ async function borrarDemosViejas(horas) {
 
 module.exports = {
   pool, obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto, productoConCodigo,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
   obtenerCajaHoy, cerrarCaja, obtenerBalance,

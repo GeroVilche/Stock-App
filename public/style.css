@@ -665,6 +665,43 @@ button, input, select { font: inherit; color: inherit; }
   font-weight: 600;
 }
 
+/* Lector de código de barras: un lector USB escribe los números y aprieta Enter */
+.escaner { margin-bottom: 0.9rem; }
+.escaner label { margin-top: 0; }
+.dialogo .campo-codigo { letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+.escaner-aviso { margin: 0.35rem 0 0; min-height: 1.1rem; font-size: 0.8rem; color: var(--apagado); }
+.escaner-aviso:empty { min-height: 0; margin: 0; }
+.escaner-aviso.es-ok { color: var(--botella); font-weight: 600; }
+.escaner-aviso.es-error { color: var(--vino); }
+/* Campo del código con el botón de la cámara al lado */
+.campo-con-camara { display: flex; gap: 0.4rem; }
+.campo-con-camara input { flex: 1; min-width: 0; }
+.btn-camara { flex: none; width: 42px; height: 42px; padding: 0; display: grid; place-items: center; }
+.btn-camara[hidden] { display: none; }
+
+/* Ventana de la cámara */
+.dialogo-camara { width: min(440px, 94vw); }
+.camara-visor { position: relative; overflow: hidden; border-radius: 10px; background: #111; aspect-ratio: 4 / 3; }
+.camara-visor video { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Marco donde conviene poner el código: ancho y bajito, como un código de barras */
+.camara-guia {
+  position: absolute; left: 12%; right: 12%; top: 34%; bottom: 34%;
+  border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 8px;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.35);
+}
+.camara-guia::after {
+  content: ""; position: absolute; left: 6%; right: 6%; top: 50%;
+  border-top: 2px solid var(--vino);
+}
+.camara-estado { margin: 0.8rem 0 0; min-height: 2.6em; font-size: 0.9rem; color: var(--apagado); }
+.camara-estado.es-ok { color: var(--botella); font-weight: 600; }
+.camara-estado.es-error { color: var(--vino); }
+
+.escaner-fila { display: grid; grid-template-columns: 1fr 90px; gap: 0.5rem; }
+.escaner-fila label { margin-top: 0; }
+.agregar-item-venta { grid-template-columns: 1fr auto; }
+.escaner-aviso .btn-texto { margin-left: 0.25rem; font-size: inherit; }
+
 /* Carrito (ventana de nueva venta) */
 .dialogo-ancho { width: min(580px, 94vw); }
 .agregar-item {
@@ -1344,6 +1381,7 @@ button, input, select { font: inherit; color: inherit; }
   .dia-valor { font-size: 0.65rem; }
   .agregar-item { grid-template-columns: 1fr 80px; }
   .agregar-item .btn { grid-column: 1 / -1; }
+  .agregar-item-venta { grid-template-columns: 1fr; }
   .carrito-item { grid-template-columns: 1fr 60px 28px; }
   .carrito-subtotal { display: none; }
   .vuelto { grid-template-columns: 1fr; }

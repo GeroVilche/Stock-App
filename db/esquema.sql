@@ -227,6 +227,10 @@ ALTER TABLE pedidos ADD COLUMN origen VARCHAR(10) NOT NULL DEFAULT 'local' CHECK
 -- Aviso del tope del monotributo
 ALTER TABLE negocios ADD COLUMN tope_monotributo NUMERIC(14,2) CHECK (tope_monotributo > 0);
 
+-- Código de barras (opcional, único dentro de cada negocio)
+ALTER TABLE productos ADD COLUMN codigo_barras VARCHAR(14) CHECK (codigo_barras ~ '^[0-9]{4,14}$');
+CREATE UNIQUE INDEX productos_codigo_unico ON productos (negocio_id, codigo_barras);
+
 -- Datos de ejemplo
 INSERT INTO negocios (nombre, ciudad) VALUES ('Vinoteca de prueba', 'Tandil');
 

@@ -5,7 +5,7 @@ const rateLimit = require('express-rate-limit');
 const ExcelJS = require('exceljs');
 const {
   obtenerNegocio, obtenerStock, obtenerResumen, obtenerVentasPorDia, obtenerMovimientos,
-  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto,
+  buscarProducto, stockDe, registrarEntrada, crearProducto, actualizarProducto, productoConCodigo,
   MEDIOS_PAGO, ErrorVenta, registrarVentaCompleta, obtenerVentas,
   obtenerCategoriasGasto, crearCategoriaGasto, registrarGasto, obtenerGastos, borrarGasto,
   obtenerCajaHoy, cerrarCaja, obtenerBalance,
@@ -211,6 +211,9 @@ function requerirLogin(req, res, next) {
 
 app.use(requerirLogin);
 app.use(express.static('public'));
+// Librería que lee códigos de barras con la cámara. Se instala con npm y se sirve
+// tal cual desde node_modules: así no dependemos de un sitio externo.
+app.use('/vendor/zxing', express.static(path.join(__dirname, 'node_modules', '@zxing', 'library', 'umd')));
 
 function datosValidos(productoId, cantidad) {
   return Number.isInteger(productoId) && Number.isInteger(cantidad) && cantidad > 0;
@@ -328,6 +331,9 @@ app.post('/entradas', ruta('No se pudo registrar la entrada', async (req, res) =
 // Links de fotos: solo https, sin espacios ni comillas.
 const URL_VALIDA = /^https:\/\/[^\s"'<>]{4,490}$/;
 
+// Código de barras: solo números, de 4 a 14 dígitos (EAN-13, EAN-8, UPC...).
+const CODIGO_VALIDO = /^[0-9]{4,14}$/;
+
 // Un número opcional: vacío o ausente es null.
 const opcional = (valor) => (valor === undefined || valor === null || valor === '' ? null : Number(valor));
 
@@ -341,6 +347,8 @@ function leerProducto(cuerpo) {
   const imagenUrl = String(cuerpo.imagenUrl || '').trim() || null;
   const descripcion = String(cuerpo.descripcion || '').trim().slice(0, 300) || null;
   const enTienda = cuerpo.enTienda !== false;
+  const codigoBarras = String(cuerpo.codigoBarras || '').replace(/\s/g, '') || null;
+  if (codigoBarras && !CODIGO_VALIDO.test(codigoBarras)) return { error: 'El código de barras tiene que tener solo números (de 4 a 14)' };
   if (imagenUrl && !URL_VALIDA.test(imagenUrl)) return { error: 'El link de la foto tiene que empezar con https://' };
   if (nombre.length < 2 || nombre.length > 120) return { error: 'El nombre tiene que tener entre 2 y 120 caracteres' };
   if (categoria && categoria.length > 60) return { error: 'La categoría puede tener hasta 60 caracteres' };
@@ -349,12 +357,21 @@ function leerProducto(cuerpo) {
   if (precioCosto !== null && !(precioCosto >= 0)) return { error: 'El precio de costo tiene que ser un número de 0 o más' };
   if (margen !== null && !(margen >= 0 && margen <= 10000)) return { error: 'El margen tiene que ser un porcentaje de 0 o más' };
   if (margen !== null && !(precioCosto > 0)) return { error: 'Para mantener un margen, cargá el precio de costo' };
-  return { producto: { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda } };
+  return { producto: { nombre, categoria, precioVenta, stockMinimo, precioCosto, margen, imagenUrl, descripcion, enTienda, codigoBarras } };
+}
+
+// Antes de guardar: si el código ya es de otro producto, avisamos cuál.
+async function codigoRepetido(negocioId, producto, excluirId) {
+  if (!producto.codigoBarras) return null;
+  const otro = await productoConCodigo(negocioId, producto.codigoBarras, excluirId);
+  return otro ? `Ese código de barras ya lo tiene "${otro}"` : null;
 }
 
 app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => {
   const { producto: p, error } = leerProducto(req.body || {});
   if (error) return res.status(400).json({ error });
+  const repetido = await codigoRepetido(req.negocioId, p, 0);
+  if (repetido) return res.status(409).json({ error: repetido });
   const id = await crearProducto(req.negocioId, p.nombre, p.categoria, p.precioVenta, p.stockMinimo, p.precioCosto, p.margen, p);
   res.status(201).json({ mensaje: `Producto creado: ${p.nombre}`, id });
 }));
@@ -362,7 +379,10 @@ app.post('/productos', ruta('No se pudo crear el producto', async (req, res) => 
 app.put('/productos/:id', ruta('No se pudo guardar el producto', async (req, res) => {
   const { producto, error } = leerProducto(req.body || {});
   if (error) return res.status(400).json({ error });
-  const actualizado = await actualizarProducto(req.negocioId, Number.parseInt(req.params.id, 10) || 0, producto);
+  const productoId = Number.parseInt(req.params.id, 10) || 0;
+  const repetido = await codigoRepetido(req.negocioId, producto, productoId);
+  if (repetido) return res.status(409).json({ error: repetido });
+  const actualizado = await actualizarProducto(req.negocioId, productoId, producto);
   if (!actualizado) return res.status(404).json({ error: 'Ese producto no existe' });
   res.json({ mensaje: `Cambios guardados: ${producto.nombre}` });
 }));

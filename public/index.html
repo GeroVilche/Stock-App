@@ -560,14 +560,31 @@
     <form id="form-venta">
       <h2 id="titulo-venta">Nueva venta</h2>
 
-      <div class="agregar-item">
-        <div class="agregar-producto">
-          <label for="venta-producto">Producto</label>
-          <select id="venta-producto"></select>
+      <div class="escaner">
+        <div class="escaner-fila">
+          <div>
+            <label for="venta-codigo">Código de barras</label>
+            <div class="campo-con-camara">
+              <input type="text" id="venta-codigo" class="campo-codigo" data-escaner="venta" inputmode="numeric"
+                     autocomplete="off" maxlength="14" placeholder="Escaneá o escribí el código">
+              <button type="button" class="btn btn-claro btn-camara" data-camara="venta" aria-label="Escanear con la cámara" hidden>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.3l1.4-2h7.6l1.4 2h2.3A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            </button>
+            </div>
+          </div>
+          <div>
+            <label for="venta-cantidad">Cantidad</label>
+            <input type="number" id="venta-cantidad" min="1" max="999" value="1">
+          </div>
         </div>
-        <div class="agregar-cantidad">
-          <label for="venta-cantidad">Cantidad</label>
-          <input type="number" id="venta-cantidad" min="1" value="1">
+        <p class="escaner-aviso" role="status"></p>
+        <p class="ayuda-campo">¿Lleva varios iguales? Cambiá la cantidad antes de escanear.</p>
+      </div>
+
+      <div class="agregar-item agregar-item-venta">
+        <div class="agregar-producto">
+          <label for="venta-producto">O elegí el producto</label>
+          <select id="venta-producto"></select>
         </div>
         <button type="button" class="btn btn-claro" id="btn-agregar-item">Agregar</button>
       </div>
@@ -606,6 +623,17 @@
   <dialog class="dialogo" id="dialogo-entrada" aria-labelledby="titulo-entrada">
     <form id="form-entrada" data-limpiar="cantidad">
       <h2 id="titulo-entrada">Cargar mercadería</h2>
+      <div class="escaner">
+        <label for="entrada-codigo">Código de barras</label>
+        <div class="campo-con-camara">
+          <input type="text" id="entrada-codigo" class="campo-codigo" data-escaner="entrada" inputmode="numeric"
+                 autocomplete="off" maxlength="14" placeholder="Escaneá o elegí el producto abajo">
+          <button type="button" class="btn btn-claro btn-camara" data-camara="entrada" aria-label="Escanear con la cámara" hidden>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.3l1.4-2h7.6l1.4 2h2.3A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            </button>
+        </div>
+        <p class="escaner-aviso" role="status"></p>
+      </div>
       <label for="entrada-producto">Producto</label>
       <select id="entrada-producto" required></select>
       <label for="entrada-cantidad">Cantidad que llegó</label>
@@ -627,6 +655,9 @@
       <label for="nuevo-categoria">Categoría</label>
       <input type="text" id="nuevo-categoria" placeholder="Ej: Tintos" maxlength="60" list="lista-categorias">
       <datalist id="lista-categorias"></datalist>
+      <label for="nuevo-codigo">Código de barras (opcional)</label>
+      <input type="text" id="nuevo-codigo" inputmode="numeric" maxlength="14" autocomplete="off"
+             placeholder="Escanealo o escribí los números de abajo de las barras">
       <div class="tres-columnas">
         <div>
           <label for="nuevo-costo">Costo</label>
@@ -772,6 +803,17 @@
       <label for="compra-proveedor">Proveedor</label>
       <select id="compra-proveedor" required></select>
 
+      <div class="escaner">
+        <label for="compra-codigo">Código de barras</label>
+        <div class="campo-con-camara">
+          <input type="text" id="compra-codigo" class="campo-codigo" data-escaner="compra" inputmode="numeric"
+                 autocomplete="off" maxlength="14" placeholder="Escaneá cada producto que llegó">
+          <button type="button" class="btn btn-claro btn-camara" data-camara="compra" aria-label="Escanear con la cámara" hidden>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.3l1.4-2h7.6l1.4 2h2.3A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            </button>
+        </div>
+        <p class="escaner-aviso" role="status"></p>
+      </div>
       <div class="agregar-compra">
         <div>
           <label for="compra-producto">Producto</label>
@@ -1033,6 +1075,19 @@
   </dialog>
 
   <div class="aviso" id="aviso" role="status" aria-live="polite"></div>
+
+  <!-- Cámara para leer códigos de barras. Va afuera de los formularios porque se abre encima de ellos. -->
+  <dialog class="dialogo dialogo-camara" id="dialogo-camara" aria-labelledby="titulo-camara">
+    <h2 id="titulo-camara">Escaneá con la cámara</h2>
+    <div class="camara-visor">
+      <video id="camara-video" muted playsinline></video>
+      <div class="camara-guia" aria-hidden="true"></div>
+    </div>
+    <p class="camara-estado" id="camara-estado" role="status">Prendiendo la cámara…</p>
+    <div class="acciones">
+      <button type="button" class="btn btn-claro" id="btn-cerrar-camara">Listo</button>
+    </div>
+  </dialog>
 
   <script src="app.js"></script>
 </body>

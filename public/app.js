@@ -313,7 +313,7 @@ function coincideBusqueda(texto) {
 }
 
 function dibujarTablas() {
-  const visibles = estado.productos.filter((p) => coincideBusqueda(`${p.nombre} ${categoriaDe(p)}`));
+  const visibles = estado.productos.filter((p) => coincideBusqueda(`${p.nombre} ${categoriaDe(p)} ${p.codigo_barras || ''}`));
   const deLaCategoria = visibles.filter((p) => estado.categoria === 'Todas' || categoriaDe(p) === estado.categoria);
   const vacio = (texto) => `<tr><td colspan="5" class="vacio">${texto}</td></tr>`;
   const mensajeVacio = estado.productos.length
@@ -1277,7 +1277,7 @@ function abrirDialogo(id, extra = {}) {
   dialogo.querySelector('.dialogo-error').textContent = '';
   if (id === 'dialogo-proveedor') prepararProveedor(extra.proveedorId ? proveedorPorId(extra.proveedorId) : null);
   if (id === 'dialogo-compra') prepararCompra(extra.proveedorId);
-  if (id === 'dialogo-producto') prepararProducto(extra.productoId ? productoPorId(extra.productoId) : null);
+  if (id === 'dialogo-producto') prepararProducto(extra.productoId ? productoPorId(extra.productoId) : null, extra.codigo);
   if (id === 'dialogo-reclamo') prepararReclamo();
   if (id === 'dialogo-pedido') prepararPedido();
   if (id === 'dialogo-detalle-pedido') dibujarDetallePedido(extra.pedidoId);
@@ -1435,12 +1435,15 @@ conectarFormulario('form-entrada', '/entradas', () => ({
 
 // ---------- Productos: alta y edición, con margen ----------
 
-function prepararProducto(producto) {
+function prepararProducto(producto, codigo = '') {
+  // Si no se abrió desde "Crear producto con este código", no queda nada pendiente de agregar.
+  if (!codigo) estado.escaneo = null;
   $('#titulo-producto').textContent = producto ? 'Editar producto' : 'Nuevo producto';
   $('#btn-guardar-producto').textContent = producto ? 'Guardar cambios' : 'Crear producto';
   $('#producto-id').value = producto ? producto.id : '';
   $('#nuevo-nombre').value = producto ? producto.nombre : '';
   $('#nuevo-categoria').value = producto?.categoria || '';
+  $('#nuevo-codigo').value = producto?.codigo_barras || codigo;
   $('#nuevo-costo').value = producto?.costo ?? '';
   $('#nuevo-precio').value = producto ? producto.precio : '';
   $('#nuevo-margen').value = producto?.costo ? margenDe(producto.costo, producto.precio) : '';
@@ -1508,11 +1511,13 @@ $('#form-producto').addEventListener('submit', async (evento) => {
         enTienda: $('#nuevo-en-tienda').checked,
         descripcion: $('#nuevo-descripcion').value,
         imagenUrl: $('#nuevo-imagen').value.trim(),
+        codigoBarras: $('#nuevo-codigo').value,
       }),
     });
     formulario.closest('dialog').close();
     avisar(`${datos.mensaje}.`);
     await cargarTodo();
+    terminarEscaneoPendiente();
   } catch (error) {
     formulario.querySelector('.dialogo-error').textContent = error.message;
   } finally {
@@ -1862,6 +1867,7 @@ function dibujarPagoCompra() {
 }
 
 $('#btn-agregar-compra').addEventListener('click', () => {
+  if (codigoSinProcesar('compra')) return;
   const productoId = Number($('#compra-producto').value);
   const cantidad = Number($('#compra-cantidad').value);
   const costo = Number($('#compra-costo').value);
@@ -1878,6 +1884,10 @@ $('#btn-agregar-compra').addEventListener('click', () => {
   }
   errorCompra('');
   $('#compra-cantidad').value = 1;
+  // Listo para escanear el próximo producto que llegó.
+  avisoEscaner($('#compra-codigo'), '');
+  mostrarCodigo($('#compra-codigo'), '');
+  $('#compra-codigo').focus();
   dibujarCompra();
 });
 
@@ -2098,23 +2108,32 @@ const totalVenta = () => centavos(venta.items.reduce(
 ));
 const errorVenta = (texto) => { $('#form-venta .dialogo-error').textContent = texto; };
 
+// La cantidad de la venta (si está vacía o mal, se toma 1).
+function cantidadVenta() {
+  const cantidad = Number($('#venta-cantidad').value);
+  return Number.isInteger(cantidad) && cantidad >= 1 ? cantidad : 1;
+}
+
+// Suma un producto al carrito. Devuelve un texto de error, o null si salió bien.
+function agregarAVenta(producto, cantidad) {
+  const existente = venta.items.find((item) => item.productoId === producto.id);
+  const nuevaCantidad = (existente?.cantidad || 0) + cantidad;
+  if (nuevaCantidad > producto.stock) return `No hay stock suficiente de ${producto.nombre}: hay ${producto.stock}.`;
+  if (existente) existente.cantidad = nuevaCantidad;
+  else venta.items.push({ productoId: producto.id, cantidad });
+  dibujarCarrito();
+  return null;
+}
+
 function agregarItem() {
+  if (codigoSinProcesar('venta')) return;
   const producto = productoPorId(Number($('#venta-producto').value));
   const cantidad = Number($('#venta-cantidad').value);
   if (!producto) return;
   if (!Number.isInteger(cantidad) || cantidad < 1) return errorVenta('La cantidad tiene que ser un número entero mayor a 0.');
-
-  const existente = venta.items.find((item) => item.productoId === producto.id);
-  const nuevaCantidad = (existente?.cantidad || 0) + cantidad;
-  if (nuevaCantidad > producto.stock) {
-    return errorVenta(`No hay stock suficiente de ${producto.nombre}: hay ${producto.stock}.`);
-  }
-  if (existente) existente.cantidad = nuevaCantidad;
-  else venta.items.push({ productoId: producto.id, cantidad });
-
-  errorVenta('');
-  $('#venta-cantidad').value = 1;
-  dibujarCarrito();
+  const error = agregarAVenta(producto, cantidad);
+  errorVenta(error || '');
+  if (!error) $('#venta-cantidad').value = 1;
 }
 
 function dibujarCarrito() {
@@ -2180,11 +2199,19 @@ function vaciarVenta() {
 }
 
 $('#btn-agregar-item').addEventListener('click', agregarItem);
+// Enter en la cantidad vuelve al código, listo para escanear.
+// Si el lector escribió acá por error (un número enorme), se toma como código.
 $('#venta-cantidad').addEventListener('keydown', (evento) => {
-  if (evento.key === 'Enter') {
-    evento.preventDefault();
-    agregarItem();
+  if (evento.key !== 'Enter') return;
+  evento.preventDefault();
+  const campoCodigo = $('#venta-codigo');
+  const escrito = $('#venta-cantidad').value;
+  if (escrito.length >= 4) {
+    $('#venta-cantidad').value = 1;
+    campoCodigo.value = escrito;
+    escanear(campoCodigo);
   }
+  campoCodigo.focus();
 });
 
 $('#carrito-items').addEventListener('change', (evento) => {
@@ -2271,6 +2298,260 @@ $('#form-venta').addEventListener('submit', async (evento) => {
 });
 
 // ---------- Búsqueda ----------
+
+// ---------- Lector de código de barras ----------
+// Un lector USB funciona como un teclado: escribe los números del código y aprieta Enter.
+// Por eso alcanza con un campo de texto que escuche el Enter (y se puede probar tipeando).
+
+let escaneando = false;
+const productoPorCodigo = (codigo) => estado.productos.find((p) => p.codigo_barras === codigo);
+
+// Qué hace cada ventana con el producto escaneado. Devuelve { texto, error }.
+const ACCIONES_ESCANER = {
+  venta(producto) {
+    const cantidad = cantidadVenta();
+    const error = agregarAVenta(producto, cantidad);
+    if (error) return { texto: error, error: true };
+    $('#venta-cantidad').value = 1; // la próxima vuelve a ser de a una
+    return { texto: `+${cantidad} ${producto.nombre}` };
+  },
+  entrada(producto) {
+    $('#entrada-producto').value = producto.id;
+    $('#entrada-cantidad').select();
+    return { texto: `${producto.nombre}: poné cuántos llegaron.` };
+  },
+  compra(producto) {
+    $('#compra-producto').value = producto.id;
+    escaneando = true; // el "change" lo dispara el escaneo, no la persona
+    $('#compra-producto').dispatchEvent(new Event('change')); // trae el último costo
+    escaneando = false;
+    $('#compra-cantidad').select();
+    return { texto: `${producto.nombre}: revisá cantidad y costo, y tocá Agregar.` };
+  },
+};
+
+function avisoEscaner(campo, texto, tipo = '') {
+  const aviso = campo.closest('.escaner').querySelector('.escaner-aviso');
+  aviso.className = `escaner-aviso${tipo ? ` es-${tipo}` : ''}`;
+  aviso.innerHTML = texto;
+}
+
+function escanear(campo) {
+  clearTimeout(campo.espera);
+  const codigo = campo.value.replace(/\s/g, '');
+  if (!codigo) return;
+  campo.value = '';
+  if (!/^[0-9]{4,14}$/.test(codigo)) {
+    avisoEscaner(campo, 'Un código de barras tiene solo números (de 4 a 14). Probá de nuevo.', 'error');
+    return;
+  }
+  const producto = productoPorCodigo(codigo);
+  if (!producto) {
+    avisoEscaner(campo, `Ningún producto tiene el código ${esc(codigo)}.
+      <button type="button" class="btn-texto" data-crear-con-codigo="${esc(codigo)}" data-destino="${campo.dataset.escaner}">
+        Crear producto con este código</button>`, 'error');
+    return;
+  }
+  const resultado = ACCIONES_ESCANER[campo.dataset.escaner](producto);
+  avisoEscaner(campo, esc(resultado.texto), resultado.error ? 'error' : 'ok');
+  // En la venta el campo se vacía para el próximo escaneo. En las cargas queda a la vista,
+  // para que se vea que el código y el producto elegido coinciden.
+  if (campo.dataset.escaner !== 'venta') mostrarCodigo(campo, codigo);
+}
+
+// Deja el código en el campo y lo marca como ya aplicado (no queda "pendiente").
+function mostrarCodigo(campo, codigo) {
+  campo.value = codigo;
+  campo.dataset.aplicado = codigo;
+}
+
+document.querySelectorAll('[data-escaner]').forEach((campo) => {
+  campo.addEventListener('keydown', (evento) => {
+    if (evento.key !== 'Enter') return;
+    evento.preventDefault(); // si no, el Enter enviaría el formulario
+    escanear(campo);
+  });
+  // Sin Enter (pegado, o un lector que no lo manda): apenas se deja de escribir,
+  // si el código es exactamente el de un producto, se aplica solo.
+  campo.addEventListener('input', () => {
+    clearTimeout(campo.espera);
+    campo.espera = setTimeout(() => {
+      if (productoPorCodigo(campo.value.replace(/\s/g, ''))) escanear(campo);
+    }, 300);
+  });
+});
+
+// Si quedó un código escrito sin procesar, se procesa ahora y se frena la acción
+// (Agregar, Cargar o Cobrar): así nunca se carga un producto distinto al del código.
+function codigoSinProcesar(destino) {
+  const campo = document.querySelector(`[data-escaner="${destino}"]`);
+  const escrito = campo.value.trim();
+  if (!escrito || escrito === campo.dataset.aplicado) return false;
+  escanear(campo);
+  const aviso = campo.closest('.escaner').querySelector('.escaner-aviso');
+  if (aviso.classList.contains('es-ok')) aviso.insertAdjacentHTML('beforeend', ' Revisá y volvé a confirmar.');
+  return true;
+}
+
+// Va en la fase de captura: corre antes que el envío normal del formulario.
+document.addEventListener('submit', (evento) => {
+  const campo = evento.target.querySelector('[data-escaner]');
+  if (campo && codigoSinProcesar(campo.dataset.escaner)) {
+    evento.preventDefault();
+    evento.stopImmediatePropagation();
+  }
+}, true);
+
+// Código desconocido → se abre "Nuevo producto" con el código ya puesto.
+// Al guardarlo, el producto nuevo se suma solo a la venta (o se elige en la carga).
+document.addEventListener('click', (evento) => {
+  const boton = evento.target.closest('[data-crear-con-codigo]');
+  if (!boton) return;
+  estado.escaneo = { codigo: boton.dataset.crearConCodigo, destino: boton.dataset.destino };
+  abrirDialogo('dialogo-producto', { codigo: boton.dataset.crearConCodigo });
+});
+
+function terminarEscaneoPendiente() {
+  const pendiente = estado.escaneo;
+  estado.escaneo = null;
+  if (!pendiente) return;
+  const producto = productoPorCodigo(pendiente.codigo);
+  const campo = document.querySelector(`[data-escaner="${pendiente.destino}"]`);
+  if (!producto || !campo.closest('dialog').open) return;
+  if (pendiente.destino === 'venta' && producto.stock < 1) {
+    avisoEscaner(campo, `${esc(producto.nombre)} quedó creado, pero no tiene stock: cargá la mercadería y volvé a escanearlo.`, 'error');
+    return;
+  }
+  const resultado = ACCIONES_ESCANER[pendiente.destino](producto);
+  avisoEscaner(campo, esc(resultado.texto), resultado.error ? 'error' : 'ok');
+  if (pendiente.destino === 'venta') campo.focus();
+}
+
+// Si se elige el producto a mano en la lista, el campo muestra SU código (o queda vacío):
+// el código y el producto siempre coinciden.
+for (const destino of ['entrada', 'compra']) {
+  $(`#${destino}-producto`).addEventListener('change', (evento) => {
+    if (escaneando) return;
+    const campo = $(`#${destino}-codigo`);
+    avisoEscaner(campo, '');
+    mostrarCodigo(campo, productoPorId(Number(evento.target.value))?.codigo_barras || '');
+  });
+}
+
+// ---------- Escanear con la cámara (celular o compu con cámara) ----------
+// La librería ZXing mira el video cuadro por cuadro y avisa cuando reconoce un código.
+// Se carga recién la primera vez que alguien toca el botón: así no pesa para quien no la usa.
+
+const camara = { lector: null, campo: null };
+
+// La cámara solo funciona en páginas seguras (https o localhost) y si el navegador la tiene.
+if (navigator.mediaDevices?.getUserMedia) {
+  document.querySelectorAll('[data-camara]').forEach((boton) => { boton.hidden = false; });
+}
+
+function cargarLibreriaCodigos() {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((listo, fallo) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/zxing/index.min.js';
+    script.onload = listo;
+    script.onerror = () => fallo(new Error('No se pudo cargar el lector de códigos.'));
+    document.head.append(script);
+  });
+}
+
+function estadoCamara(texto, tipo = '') {
+  const estadoTexto = $('#camara-estado');
+  estadoTexto.className = `camara-estado${tipo ? ` es-${tipo}` : ''}`;
+  estadoTexto.textContent = texto;
+}
+
+const ERRORES_CAMARA = {
+  NotAllowedError: 'No diste permiso para usar la cámara. Activalo desde el candado de la barra de direcciones y volvé a intentar.',
+  NotFoundError: 'No encontramos ninguna cámara en este dispositivo.',
+  NotReadableError: 'La cámara la está usando otra aplicación. Cerrala y volvé a intentar.',
+};
+
+async function abrirCamara(destino) {
+  const campo = document.querySelector(`[data-escaner="${destino}"]`);
+  camara.campo = campo;
+  // En la venta la cámara queda prendida para escanear un producto atrás de otro.
+  const seguido = destino === 'venta';
+  $('#btn-cerrar-camara').textContent = seguido ? 'Listo' : 'Cancelar';
+  estadoCamara('Prendiendo la cámara…');
+  $('#dialogo-camara').showModal();
+
+  try {
+    await cargarLibreriaCodigos();
+    const formatos = new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+      ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8,
+      ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.UPC_E,
+    ]]]);
+    camara.lector = new ZXing.BrowserMultiFormatReader(formatos, 250);
+    let anterior = { codigo: '', hora: 0 };
+
+    await camara.lector.decodeFromConstraints(
+      { video: { facingMode: 'environment' } }, // la cámara de atrás del celular
+      $('#camara-video'),
+      (resultado) => {
+        if (!resultado) return; // en este cuadro no se vio ningún código
+        const codigo = resultado.getText();
+        // Si el mismo código se sigue viendo, es el mismo producto frente a la cámara: no se suma de nuevo.
+        // Para sumar otro igual, se saca de cuadro un momento (o se cambia la cantidad).
+        const sigueAhi = codigo === anterior.codigo && Date.now() - anterior.hora < 1500;
+        anterior = { codigo, hora: Date.now() };
+        if (sigueAhi) return;
+        navigator.vibrate?.(80);
+
+        campo.value = codigo;
+        escanear(campo);
+        const aviso = campo.closest('.escaner').querySelector('.escaner-aviso');
+        const salioBien = aviso.classList.contains('es-ok');
+        // Código desconocido: se cierra para ver el botón "Crear producto con este código".
+        if (!seguido || aviso.querySelector('[data-crear-con-codigo]')) return cerrarCamara();
+        estadoCamara(aviso.textContent.trim(), salioBien ? 'ok' : 'error');
+      },
+    );
+    // Si todavía no leyó nada, damos la indicación (si ya leyó, queda el resultado a la vista).
+    if (camara.lector && $('#camara-estado').textContent.startsWith('Prendiendo')) {
+      estadoCamara(seguido
+        ? 'Pasá los productos de a uno por el recuadro. Cuando termines, tocá Listo.'
+        : 'Poné el código adentro del recuadro, con buena luz.');
+    }
+  } catch (error) {
+    estadoCamara(ERRORES_CAMARA[error.name] || 'No se pudo prender la cámara.', 'error');
+  }
+}
+
+function cerrarCamara() {
+  if ($('#dialogo-camara').open) $('#dialogo-camara').close();
+}
+
+// Al cerrar (con el botón o con Escape) se apaga la cámara: si no, la luz queda prendida.
+$('#dialogo-camara').addEventListener('close', () => {
+  camara.lector?.reset();
+  camara.lector = null;
+  // Mientras la cámara está abierta, lo de atrás no puede recibir el foco: se lo damos ahora.
+  // En las cargas, si se leyó un producto, se pasa a la cantidad; si no, al código.
+  const campo = camara.campo;
+  if (!campo?.closest('dialog').open) return;
+  const destino = campo.dataset.escaner;
+  if (destino !== 'venta' && campo.dataset.aplicado) $(`#${destino}-cantidad`).select();
+  else campo.focus();
+});
+
+$('#btn-cerrar-camara').addEventListener('click', cerrarCamara);
+document.querySelectorAll('[data-camara]').forEach((boton) => {
+  boton.addEventListener('click', () => abrirCamara(boton.dataset.camara));
+});
+
+// Al cerrar una ventana con lector, el campo y el aviso quedan limpios para la próxima.
+document.querySelectorAll('[data-escaner]').forEach((campo) => {
+  campo.closest('dialog').addEventListener('close', () => {
+    avisoEscaner(campo, '');
+    mostrarCodigo(campo, '');
+  });
+});
 
 $('#buscador').addEventListener('input', (evento) => {
   estado.busqueda = evento.target.value.trim().toLowerCase();
